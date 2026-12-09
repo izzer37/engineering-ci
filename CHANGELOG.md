@@ -1,6 +1,14 @@
 
 # Changelog
 
+## [2.1.0] — 2026-12-09
+
+- Support validated public environment variables from a caller input or from
+  the caller repository's `ENGINEERING_CI_ENV` variable.
+- Remove application-specific environment names from the reusable workflow.
+- Keep the existing workflow inputs. Callers using project-specific GitHub
+  variables can move them into the public environment map before upgrading.
+
 ## [2.0.0] — 2026-12-09
 
 - Add project discovery and a bounded matrix for workspaces and monorepositories.

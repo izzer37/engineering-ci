@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPlan } from "../platform/plan.mjs";
 import { gate } from "../platform/entry.mjs";
+import { publicEnvironment } from "../platform/environment.mjs";
+import { projectEnvironment } from "../platform/command.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "../platform/reports.mjs";
 import { scanRange } from "../platform/secrets.mjs";
 
@@ -10,6 +12,23 @@ function plan(tree, options) {
   const files = Object.keys(tree);
   return createPlan(files, file => tree[file], options);
 }
+
+test("only public strings are permitted and platform controls stay private", () => {
+  assert.deepEqual(publicEnvironment(), {});
+  assert.deepEqual(publicEnvironment('{"EXAMPLE_APP_ORIGIN":"https://example.test","APP_VALUE":""}'), {
+    EXAMPLE_APP_ORIGIN: "https://example.test", APP_VALUE: "",
+  });
+  for (const raw of ['[]','null','{"BUILD_STAGE":true}','{"PATH":"override"}','{"GITHUB_ENV":"override"}',
+    '{"NODE_OPTIONS":"override"}','{"NPM_CONFIG_REGISTRY":"override"}','{"TEST_APP_BASE_URL":"override"}',
+    '{"PRIVATE_KEY":"secret"}','{"SERVICE_URI":"https://user:pass@example.test"}',
+    '{"APP_MODE":"line\\nfeed"}','{"__proto__":"unsafe"}']) {
+    assert.throws(() => publicEnvironment(raw), /Public environment/);
+  }
+  const child = projectEnvironment({CI_PUBLIC_ENV_JSON: "raw", GITHUB_TOKEN: "sensitive", APP_MODE: "test"});
+  assert.equal(child.CI_PUBLIC_ENV_JSON, undefined);
+  assert.equal(child.GITHUB_TOKEN, undefined);
+  assert.equal(child.APP_MODE, "test");
+});
 
 test("ordinary content does not fabricate a testing job", () => {
   assert.equal(plan({"README.md": "# Guide"}).kind, "content");

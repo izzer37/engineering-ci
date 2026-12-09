@@ -1,1 +1,1 @@
-{"name":"engineering-node-fixture","version":"1.0.0","private":true,"scripts":{"test":"node --test","build":"node --check arithmetic.js","db:migrate":"node prepare-db.js","ci:serve":"node serve.js"},"dependencies":{"pg":"8.22.0"}}
+{"name":"engineering-node-fixture","version":"1.0.0","private":true,"scripts":{"prepare":"node -e \"require('node:assert/strict').equal(process.env.EXAMPLE_APP_ORIGIN, 'https://example.test')\"","test":"node --test","build":"node --check arithmetic.js","db:migrate":"node prepare-db.js","ci:serve":"node serve.js"},"dependencies":{"pg":"8.22.0"}}

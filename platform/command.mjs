@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 
 export function projectEnvironment(overrides = {}) {
   const env = { ...process.env, ...overrides };
-  for (const key of ["GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GH_TOKEN", "GITHUB_TOKEN"]) {
+  for (const key of ["GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GH_TOKEN", "GITHUB_TOKEN", "CI_PUBLIC_ENV_JSON"]) {
     delete env[key];
   }
   return env;

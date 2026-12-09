@@ -12,4 +12,4 @@ concurrency:
   cancel-in-progress: true
 jobs:
   shared:
-    uses: izzer37/engineering-ci/.github/workflows/shared-ci.yml@v2.0.0
+    uses: OWNER/REPOSITORY/.github/workflows/shared-ci.yml@v2.1.0

@@ -9,3 +9,9 @@ mod tests {
         assert_eq!(super::twice(9), 18);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn public_origin_is_available_at_compile_time() {
+    assert_eq!(env!("EXAMPLE_APP_ORIGIN"), "https://example.test");
+}
