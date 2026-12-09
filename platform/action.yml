@@ -1,0 +1,31 @@
+
+name: Run Engineering CI platform
+description: Execute the pinned planner, verification or quality gate
+inputs:
+  operation:
+    description: plan, secret-scan, verify, or gate
+    required: true
+outputs:
+  matrix:
+    description: Project job matrix
+    value: ${{ steps.run.outputs.matrix }}
+  count:
+    description: Number of project jobs
+    value: ${{ steps.run.outputs.count }}
+  kind:
+    description: projects or content
+    value: ${{ steps.run.outputs.kind }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        OPERATION: ${{ inputs.operation }}
+        PLATFORM: ${{ github.action_path }}
+      run: |
+        case "$OPERATION" in
+          plan) node "$PLATFORM/plan.mjs";;
+          secret-scan|verify|gate) node "$PLATFORM/entry.mjs" "$OPERATION";;
+          *) exit 64;;
+        esac

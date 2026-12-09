@@ -1,0 +1,1 @@
+{"name":"engineering-node-fixture","version":"1.0.0","private":true,"scripts":{"test":"node --test","build":"node --check arithmetic.js"}}

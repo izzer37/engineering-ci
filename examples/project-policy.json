@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "maxJobs": 12,
+  "cache": true,
+  "severity": "high",
+  "artifactDays": 7,
+  "exclude": [
+    "examples/demo-unmaintained"
+  ],
+  "projects": {
+    "apps/website": {
+      "stack": "node",
+      "tests": {
+        "mode": "none",
+        "reason": "Static site has no test suite; the protected check runs lint and builds the site."
+      }
+    }
+  }
+}
