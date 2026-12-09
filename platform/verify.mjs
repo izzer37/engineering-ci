@@ -316,7 +316,7 @@ async function verifier(project, root, work, environment) {
       const rust = "+" + project.version;
       command("rustup", ["toolchain", "install", project.version, "--profile", "minimal", "--component", "rustfmt,clippy"], {cwd});
       command("cargo", [rust, "fmt", "--all", "--", "--check"], {cwd});
-      command("cargo", [rust, "clippy", "--all-targets", "--locked", "--", "-D", "warnings"], {cwd});
+      command("cargo", [rust, "clippy", "--all-targets", "--locked", "--", "-D", "warnings"], {cwd, env: environment});
       if (project.mode === "required") verifyEvidence(fromRust(command("cargo", [rust, "test", "--locked"], {
         cwd, capture: true, env: environment,
       })), project.allowSkipped);
