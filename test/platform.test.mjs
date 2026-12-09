@@ -72,8 +72,11 @@ test("detects JVM toolchain versions and refuses unchecked build wrappers", () =
     "settings.gradle.kts": "include(\":app\")",
     "build.gradle.kts": "java { toolchain { languageVersion.set(JavaLanguageVersion.of(25)) } }",
     "app/build.gradle.kts": "",
+    "app/gradle.lockfile": "empty=compileClasspath",
+    "gradle.lockfile": "empty=compileClasspath",
   }).jobs;
   assert.equal(gradle.length, 1);
+  assert.deepEqual(gradle[0].lockFiles, ["app/gradle.lockfile", "gradle.lockfile"]);
   assert.equal(gradle[0].version, "25");
   assert.equal(plan({
     "gradlew": "shim", "settings.gradle": "",
@@ -91,6 +94,16 @@ test("Gradle, Maven, Python, Go, Rust and Docker manifests produce project jobs"
     "docker/Dockerfile": "FROM scratch",
   }).jobs.map(project => project.stack).sort();
   assert.deepEqual(types, ["docker", "go", "gradle", "maven", "python", "rust"]);
+});
+
+test("a Maven reactor includes transitive module manifests in its audit", () => {
+  const project = plan({
+    "pom.xml": "<project><modules><module>core</module></modules></project>",
+    "core/pom.xml": "<project><modules><module>child</module></modules></project>",
+    "core/child/pom.xml": "<project/>",
+  });
+  assert.equal(project.jobs.length, 1);
+  assert.deepEqual(project.jobs[0].lockFiles, ["pom.xml", "core/pom.xml", "core/child/pom.xml"]);
 });
 
 test("gate fails if a required matrix, scan or plan was not successful", () => {

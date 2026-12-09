@@ -275,8 +275,11 @@ async function osv(project, work, dir, locks) {
   const report = JSON.parse(data);
   if (!Array.isArray(report.results)) throw new Error("OSV returned no usable dependency report");
   const entries = report.results.flatMap(result => result.packages ?? []);
-  const affected = entries.flatMap(entry => entry.vulnerabilities ?? []);
+  const affected = entries.flatMap(entry => (entry.vulnerabilities ?? []).map(advisory => ({
+    dependency: entry.package?.name, version: entry.package?.version, advisory: advisory.id,
+  })));
   if (affected.length) {
+    for (const item of affected.slice(0, 100)) console.error("Dependency advisory: " + JSON.stringify(item));
     // OSV severity coverage varies by ecosystem. Unknown severities cannot make an advisory green.
     throw new Error("OSV found " + affected.length + " advisory entries for " + project.stack + " dependencies");
   }
@@ -287,19 +290,18 @@ async function verifier(project, root, work) {
     case "node": return verifyNode(project, root, work);
     case "python": return verifyPython(project, cwd, work);
     case "gradle": {
-      const lock = "gradle.lockfile";
-      if (!existsSync(join(cwd, lock))) throw new Error("Gradle dependency locking is required");
+      if (project.lockFiles.length === 0) throw new Error("Gradle dependency locking is required");
       command("bash", ["./gradlew", "--no-daemon", "--console=plain", "clean", "build"], {cwd});
       if (project.mode === "required") verifyEvidence(fromJUnit(reportFiles(cwd, (path, name) =>
         /[/\\]build[/\\]test-results[/\\]/.test(path) && /^TEST-.+\.xml$/.test(name)).map(file => readFileSync(file, "utf8"))), project.allowSkipped);
-      return osv(project, work, cwd, [lock]);
+      return osv(project, work, cwd, project.lockFiles);
     }
     case "maven": {
       if (!existsSync(join(cwd, "mvnw"))) throw new Error("A checked-in Maven wrapper is required");
       command("bash", ["./mvnw", "--batch-mode", "clean", "verify"], {cwd});
       if (project.mode === "required") verifyEvidence(fromJUnit(reportFiles(cwd, (path, name) =>
         /[/\\](?:surefire|failsafe)-reports[/\\]/.test(path) && /^TEST-.+\.xml$/.test(name)).map(file => readFileSync(file, "utf8"))), project.allowSkipped);
-      return osv(project, work, cwd, ["pom.xml"]);
+      return osv(project, work, cwd, project.lockFiles);
     }
     case "go": {
       const verify = (args, opts = {}) => command("go", args, {...opts, cwd, env: {GOFLAGS: "-mod=readonly", GOTOOLCHAIN: "local"}});

@@ -133,12 +133,12 @@ export function createPlan(files, read, options = {}) {
     (has(dir, "settings.gradle") || has(dir, "settings.gradle.kts")));
   const coveredByGradle = dir => gradleRoots.some(parent => parent !== dir &&
     (parent === "." || dir.startsWith(parent + "/")));
-  const mavenModules = new Set();
+  const mavenModules = new Map();
   for (const dir of directories.filter(directory => has(directory, "pom.xml"))) {
     const block = currentRead(joinPath(dir, "pom.xml")).match(/<modules>([\s\S]*?)<\/modules>/)?.[1] ?? "";
     for (const item of block.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)) {
       if (!safeDir(item[1])) fail("Unsafe Maven module name");
-      mavenModules.add(joinPath(dir, item[1]));
+      mavenModules.set(joinPath(dir, item[1]), dir);
     }
   }
 
@@ -217,13 +217,23 @@ export function createPlan(files, read, options = {}) {
       const version = runtime(currentRead, dir, [".java-version"], null) ??
         ["build.gradle.kts","build.gradle"].map(name => currentRead(joinPath(dir, name))?.match(/JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(?:1_)?(\d+)/)?.slice(1).find(Boolean)).find(Boolean) ??
         rootDefaults.java;
-      add(dir, "gradle", {version});
+      const isWithin = file => dir === "." || file.startsWith(dir + "/");
+      const lockFiles = all.filter(file => posix.basename(file) === "gradle.lockfile" && isWithin(file) &&
+        !gradleRoots.some(parent => parent !== dir && isWithin(parent) && file.startsWith(parent + "/")))
+        .map(file => posix.relative(dir, file));
+      add(dir, "gradle", {version, lockFiles});
     }
     if (contains("pom.xml") && !mavenModules.has(dir)) {
       const version = runtime(currentRead, dir, [".java-version"], null) ??
         currentRead(joinPath(dir, "pom.xml")).match(/<maven\.compiler\.release>\s*(\d+)\s*<\/maven\.compiler\.release>/)?.[1] ??
         rootDefaults.java;
-      add(dir, "maven", {version});
+      const modules = [...mavenModules.keys()].filter(module => {
+        let root = module;
+        while (mavenModules.has(root)) root = mavenModules.get(root);
+        return root === dir;
+      });
+      const lockFiles = ["pom.xml", ...modules.map(module => posix.relative(dir, joinPath(module, "pom.xml")))];
+      add(dir, "maven", {version, lockFiles});
     }
     if (contains("go.mod")) {
       const manifest = currentRead(joinPath(dir, "go.mod"));
