@@ -46,7 +46,7 @@ input replaces the repository variable. Use `{}` to disable the fallback.
 Use public configuration only. GitHub configuration variables and workflow
 inputs can appear in job logs. The platform validates names and values, reserves
 runner and package-manager controls, and passes the selected values to project
-build and test commands. It does not forward the configuration to dependency
+installation, build and test commands. It does not forward the configuration to dependency
 audits, the secret scanner, or Docker build arguments. The PostgreSQL test
 profile uses its own connection strings.
 

@@ -123,16 +123,16 @@ async function verifyNode(project, root, work, environment) {
   const severity = auditOptions(project);
   switch (project.manager) {
     case "npm":
-      run(["ci", "--no-audit", "--no-fund"]);
+      run(["ci", "--no-audit", "--no-fund"], {env: environment});
       run(["audit", "--audit-level=" + severity]);
       break;
     case "pnpm":
-      run(["install", "--frozen-lockfile"]);
+      run(["install", "--frozen-lockfile"], {env: environment});
       run(["audit", "--audit-level", severity]);
       break;
     case "yarn":
       yarnClassic = run(["--version"], {capture: true}).trim().startsWith("1.");
-      run(["install", yarnClassic ? "--frozen-lockfile" : "--immutable"]);
+      run(["install", yarnClassic ? "--frozen-lockfile" : "--immutable"], {env: environment});
       if (!yarnClassic) {
         run(["npm", "audit", "--all", "--recursive", "--severity", severity]);
       } else {
@@ -236,7 +236,7 @@ async function verifyPython(project, dir, work, environment) {
     "pip-audit==" + versions.pipAudit, ...(project.manager === "uv" ? ["uv==" + versions.uv] : [])], {cwd: dir});
   const python = join(runtime, "bin", "python");
   if (project.manager === "uv") {
-    command(tool("uv"), ["sync", "--locked"], {cwd: dir, env: { UV_PROJECT_ENVIRONMENT: runtime }});
+    command(tool("uv"), ["sync", "--locked"], {cwd: dir, env: { ...environment, UV_PROJECT_ENVIRONMENT: runtime }});
   } else {
     command("python", ["-m", "venv", runtime], {cwd: dir});
     command(python, ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
@@ -246,7 +246,7 @@ async function verifyPython(project, dir, work, environment) {
     if (existsSync(join(dir, "pyproject.toml")) &&
         /^\[build-system\]/m.test(readFileSync(join(dir, "pyproject.toml"), "utf8"))) {
       if (!names.length) throw new Error("Packaged Python projects must lock their build and runtime dependencies");
-      command(python, ["-m", "pip", "install", "--no-build-isolation", "--no-deps", "."], {cwd: dir});
+      command(python, ["-m", "pip", "install", "--no-build-isolation", "--no-deps", "."], {cwd: dir, env: environment});
     }
   }
   command(python, ["-c", "import sys; assert sys.prefix != sys.base_prefix"], {cwd: dir});
