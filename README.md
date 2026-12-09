@@ -9,7 +9,8 @@ It has no dependency on a private GitHub repository, account App or server.
 ## Quick start
 
 1. Copy [examples/ci.yml](examples/ci.yml) into `.github/workflows/ci.yml`.
-   Update the default branch name if the repository uses another name.
+   Replace `OWNER/REPOSITORY` with the repository hosting the published workflow
+   and match the default branch name to your repository.
 2. Commit your build files, lock files and test commands. Open a pull request to
    see the planned projects, credential scan, stack-specific jobs and Quality Gate.
 3. Where branch protection is available, require the full check name
@@ -27,12 +28,27 @@ Actions quota. Keep a matrix bound and cancel outdated runs in your caller.
 | `java` | `21` | Java baseline when the project does not declare a version. |
 | `node` | `24` | Node baseline when `.node-version` or `.nvmrc` is absent. |
 | `python` | `3.12` | Python baseline when `.python-version` is absent. |
+| `environment` | Empty | JSON object of nonsecret application settings. |
 
 The standard default values resolve to exact versions listed in
 [`platform/defaults.json`](platform/defaults.json). An explicit exact version in
 the project overrides the baseline. Pin exact versions when reproducibility is
 required. Major-only overrides can receive newer patch versions from the setup
 action. `projects` reports the number of planned verification jobs.
+
+## Public environment
+
+Set the caller repository variable `ENGINEERING_CI_ENV` to a JSON object
+such as `{"PUBLIC_APP_ORIGIN":"https://example.test"}`. A caller may instead
+supply the reusable workflow's `environment` string input. An explicit nonempty
+input replaces the repository variable. Use `{}` to disable the fallback.
+
+Use public configuration only. GitHub configuration variables and workflow
+inputs can appear in job logs. The platform validates names and values, reserves
+runner and package-manager controls, and passes the selected values to project
+build and test commands. It does not forward the configuration to dependency
+audits, the secret scanner, or Docker build arguments. The PostgreSQL test
+profile uses its own connection strings.
 
 ## Technology support
 
@@ -79,7 +95,7 @@ schema. Treat that data as temporary.
 
 New functionality uses a minor release when it can preserve compatible defaults.
 Breaking changes use a major release. Use full SemVer tags or commit SHAs.
-[Releases](https://github.com/izzer37/engineering-ci/releases) contain published
+[Releases](../../releases) contain published
 versions. See the [changelog](CHANGELOG.md), [contributing guide](CONTRIBUTING.md)
 and [security policy](SECURITY.md).
 

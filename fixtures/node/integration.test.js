@@ -3,6 +3,11 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Client } = require("pg");
 
+test("passes validated public variables to application tests", () => {
+  assert.equal(process.env.EXAMPLE_APP_ORIGIN, "https://example.test");
+  assert.equal(process.env.CI_PUBLIC_ENV_JSON, undefined);
+});
+
 test("uses the disposable migrated database", async () => {
   assert.ok(process.env.TEST_DATABASE_URL);
   const client = new Client({ connectionString: process.env.TEST_DATABASE_URL });

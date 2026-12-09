@@ -20,6 +20,10 @@ on:
         description: Default Python version for projects without a version declaration
         type: string
         default: '3.12'
+      environment:
+        description: Optional JSON object of public application environment variables
+        type: string
+        default: ''
     outputs:
       projects:
         description: Number of verified project jobs
@@ -131,9 +135,7 @@ jobs:
           runtime: ${{ steps.runtime.outputs.node }}
         env:
           CI_PROJECT: ${{ toJSON(matrix) }}
-          WIKI_ORIGIN: ${{ vars.CI_WIKI_ORIGIN }}
-          NEXT_PUBLIC_WIKI_ORIGIN: ${{ vars.CI_WIKI_ORIGIN }}
-          NEXT_PUBLIC_SITE_ORIGIN: ${{ vars.CI_SITE_ORIGIN }}
+          CI_PUBLIC_ENV_JSON: ${{ inputs.environment || vars.ENGINEERING_CI_ENV }}
       - name: Save downloads from trusted default branch pushes
         if: success() && matrix.cache && matrix.stack == 'node' && matrix.manager == 'npm' && steps.downloads.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25

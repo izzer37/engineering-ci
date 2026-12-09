@@ -1,5 +1,8 @@
 
+const assert = require("node:assert/strict");
 const { Client } = require("pg");
+
+assert.equal(process.env.EXAMPLE_APP_ORIGIN, "https://example.test");
 
 async function prepare() {
   const client = new Client({ connectionString: process.env.DATABASE_ADMIN_URL });
