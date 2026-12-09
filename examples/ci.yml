@@ -1,0 +1,15 @@
+
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: engineering-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  shared:
+    uses: izzer37/engineering-ci/.github/workflows/shared-ci.yml@v2.0.0

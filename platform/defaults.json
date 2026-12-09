@@ -1,0 +1,23 @@
+{
+  "maxJobs": 24,
+  "tests": "required",
+  "allowSkipped": 0,
+  "severity": "high",
+  "cache": true,
+  "artifactDays": 7,
+  "versions": {
+    "node": "24.23.0",
+    "python": "3.12.16",
+    "java": "21.0.13+100000002.0.LTS",
+    "rust": "1.94.0",
+    "uv": "0.9.18",
+    "pip": "26.3",
+    "pipAudit": "2.10.0",
+    "ruff": "0.14.14",
+    "bandit": "1.9.2",
+    "pytest": "9.0.3",
+    "goVuln": "1.10.0",
+    "cargoAudit": "0.22.0",
+    "corepack": "0.34.5"
+  }
+}

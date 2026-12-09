@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "projects": {
+    "fixtures/node": {
+      "stack": "node",
+      "integration": "postgres"
+    }
+  }
+}

@@ -1,7 +1,87 @@
+
 # Engineering CI
 
-This repository contains a reusable GitHub Actions workflow for GitHub-hosted runners. Call .github/workflows/shared-ci.yml at a release tag. The workflow receives no deployment credentials.
+Engineering CI provides a reusable GitHub Actions workflow for mixed-stack
+repositories. It discovers projects from tracked files, runs a bounded matrix on
+GitHub-hosted runners, and publishes one required check named **Quality Gate**.
+It has no dependency on a private GitHub repository, account App or server.
 
-It detects npm, pnpm, Yarn, Gradle, Maven, Python, Go, Rust and Docker projects from their normal build files and applies the corresponding checks. Use workflow inputs to select a project directory or runtime versions. Branch workflows can opt into non-secret variables for framework build settings.
+## Quick start
 
-Only generic verification logic belongs here. Account policies, onboarding automation, hosting configuration and credentials belong in a separate private control repository.
+1. Copy [examples/ci.yml](examples/ci.yml) into `.github/workflows/ci.yml`.
+   Update the default branch name if the repository uses another name.
+2. Commit your build files, lock files and test commands. Open a pull request to
+   see the planned projects, credential scan, stack-specific jobs and Quality Gate.
+3. Where branch protection is available, require the full check name
+   `shared / Quality Gate` for the caller in the example.
+
+The workflow runs on Ubuntu runners provided by GitHub. It uses read-only access
+and does not need secrets. Private repositories use the account's included
+Actions quota. Keep a matrix bound and cancel outdated runs in your caller.
+
+## Caller inputs
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `directory` | `.` | Restrict detection to a tracked repository subdirectory. |
+| `java` | `21` | Java baseline when the project does not declare a version. |
+| `node` | `24` | Node baseline when `.node-version` or `.nvmrc` is absent. |
+| `python` | `3.12` | Python baseline when `.python-version` is absent. |
+
+The standard default values resolve to exact versions listed in
+[`platform/defaults.json`](platform/defaults.json). An explicit exact version in
+the project overrides the baseline. Pin exact versions when reproducibility is
+required. Major-only overrides can receive newer patch versions from the setup
+action. `projects` reports the number of planned verification jobs.
+
+## Technology support
+
+| Stack | Discovery and checks |
+| --- | --- |
+| Node.js / TypeScript | npm, pnpm and Yarn lock files. Supports package workspaces. Uses frozen installs, the native dependency audit, declared lint and build scripts, and Node TAP, Vitest or Jest reports. pnpm and Yarn need a pinned `packageManager` value. |
+| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. Python 3.10 or later. uv project groups must include the test runner. |
+| Java / Kotlin / Fabric | Gradle wrapper validation, locked Gradle dependencies, build and JUnit evidence. Maven uses its checked-in wrapper and Surefire or Failsafe reports. OSV checks JVM dependency manifests. |
+| Go | Version from `go.mod` or its toolchain line, plus vet, build, native test reports and govulncheck. |
+| Rust | Cargo workspace, checked-in lock file, pinned toolchain, format, clippy and test results. OSV scans the Cargo lock. |
+| Containers | Build the Dockerfile then scan the built image with Trivy. |
+| Content | Credential scan when there are no supported project manifests or recognized source code. |
+
+Source files without a recognized project produce a planning error. Specify an
+appropriate project manifest or an explicit exclusion for auxiliary files. A
+failed, skipped or cancelled required job cannot produce a green Quality Gate.
+Tests must execute. Every discovered Node workspace containing source files
+needs a test script or an explicit per-directory exemption. Exemptions appear
+in the job log.
+
+## Project policy
+
+Put a JSON file named `.engineering-ci.json` in the repository root if the
+defaults need changes. See the [example](examples/project-policy.json).
+
+| Key | Behavior |
+| --- | --- |
+| `schema` | Use 1. Unsupported values fail planning. |
+| `maxJobs` | Bound the matrix size. The platform maximum is 24. |
+| `exclude` | Relative subdirectories intentionally left out of project discovery. The secret scan still covers tracked files there. |
+| `severity` | Threshold for npm, pnpm, Yarn and Trivy. OSV, pip-audit and govulncheck use their documented conservative defaults. |
+| `cache` | Enable the exact npm download cache. PRs can restore it; successful default branch pushes write it. |
+| `artifactDays` | Retain JVM build outputs for this many days. |
+| `tests` | Repository-wide test settings. `mode: "none"` or a positive `allowSkipped` needs a meaningful `reason`. |
+| `projects` | Per-directory stack, runtime version, test settings, cache or integration profile. |
+
+For a Node app that needs PostgreSQL tests, set `integration: "postgres"`.
+The platform starts a disposable PostgreSQL service without production secrets,
+runs the project's `db:migrate` script, and injects `TEST_DATABASE_URL` into its
+tests. If necessary, add a minimal `.engineering-ci-db.sql` containing fixture
+schema. Treat that data as temporary.
+
+## Versions and security
+
+New functionality uses a minor release when it can preserve compatible defaults.
+Breaking changes use a major release. Use full SemVer tags or commit SHAs.
+[Releases](https://github.com/izzer37/engineering-ci/releases) contain published
+versions. See the [changelog](CHANGELOG.md), [contributing guide](CONTRIBUTING.md)
+and [security policy](SECURITY.md).
+
+The MIT license applies to this repository's authored code and documentation.
+External actions, runtimes and scanners retain their original licenses.
