@@ -1,7 +1,7 @@
 
 # Changelog
 
-## [2.0.0] — Unreleased
+## [2.0.0] — 2026-12-09
 
 - Add project discovery and a bounded matrix for workspaces and monorepositories.
 - Require actual test execution by default and report configured exemptions.

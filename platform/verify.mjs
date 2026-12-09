@@ -175,16 +175,31 @@ async function verifyNode(project, root, work) {
       if (!scripts.test || project.mode === "none") continue;
       const kind = testKind(scripts.test);
       if (kind === "node") {
-        const output = run(["run", "test", ...(project.manager === "npm" ? ["--"] : []), "--test-reporter=tap"], {
-          cwd, capture: true, env: testEnv,
+        const output = run(["run", "test"], {
+          cwd, capture: true, env: { ...testEnv, NODE_OPTIONS: [process.env.NODE_OPTIONS, "--test-reporter=tap"].filter(Boolean).join(" ") },
         });
         const counted = fromTap(output);
         total = {tests: total.tests + counted.tests, skips: total.skips + counted.skips, failures: total.failures + counted.failures};
       } else {
         const file = join(work, "node-report-" + index + ".json");
         const opts = kind === "vitest" ? ["--reporter=json", "--outputFile=" + file] : ["--json", "--outputFile=" + file];
-        run(["run", "test", ...(project.manager === "npm" ? ["--"] : []), ...opts], {cwd, env: testEnv});
-        const counted = fromJsJson(readFileSync(file, "utf8"));
+        let testError;
+        try {
+          run(["run", "test", ...(project.manager === "npm" ? ["--"] : []), ...opts], {cwd, env: testEnv});
+        } catch (error) {
+          testError = error;
+          if (!existsSync(file)) throw testError;
+        }
+        const report = readFileSync(file, "utf8");
+        const counted = fromJsJson(report);
+        if (testError) {
+          for (const suite of JSON.parse(report).testResults ?? []) {
+            for (const test of suite.assertionResults ?? []) {
+              if (test.status === "failed") console.error("Failed test: " + JSON.stringify(test.fullName ?? test.title));
+            }
+          }
+          throw testError;
+        }
         total = {tests: total.tests + counted.tests, skips: total.skips + counted.skips, failures: total.failures + counted.failures};
       }
     }
@@ -208,6 +223,7 @@ async function verifyPython(project, dir, work) {
   const runtime = join(work, "runtime");
   command("python", ["-m", "venv", tools], {cwd: dir});
   const tool = name => join(tools, "bin", name);
+  command(tool("python"), ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
   command(tool("python"), ["-m", "pip", "install", "ruff==" + versions.ruff, "bandit==" + versions.bandit,
     "pip-audit==" + versions.pipAudit, ...(project.manager === "uv" ? ["uv==" + versions.uv] : [])], {cwd: dir});
   const python = join(runtime, "bin", "python");
@@ -215,6 +231,7 @@ async function verifyPython(project, dir, work) {
     command(tool("uv"), ["sync", "--locked"], {cwd: dir, env: { UV_PROJECT_ENVIRONMENT: runtime }});
   } else {
     command("python", ["-m", "venv", runtime], {cwd: dir});
+    command(python, ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
     const names = ["requirements.txt", "requirements-dev.txt"].filter(name => existsSync(join(dir, name)));
     for (const name of names) pinnedRequirements(join(dir, name));
     if (names.length) command(python, ["-m", "pip", "install", "--no-deps", ...names.flatMap(name => ["-r", name])], {cwd: dir});
@@ -226,18 +243,18 @@ async function verifyPython(project, dir, work) {
   }
   command(python, ["-c", "import sys; assert sys.prefix != sys.base_prefix"], {cwd: dir});
   if (project.manager === "pip") command(python, ["-m", "pip", "check"], {cwd: dir});
+  if (project.mode === "required" && project.manager === "pip") {
+    const installed = command(python, ["-c", "import importlib.util; print(importlib.util.find_spec('pytest') is not None)"], {
+      cwd: dir, capture: true,
+    }).trim();
+    if (installed === "False") command(python, ["-m", "pip", "install", "pytest==" + versions.pytest], {cwd: dir});
+  }
   const site = command(python, ["-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], {cwd: dir, capture: true}).trim();
   command(tool("pip-audit"), ["--strict", "--path", site], {cwd: dir});
   command(tool("ruff"), ["check", "."], {cwd: dir});
   command(tool("bandit"), ["-q", "-r", ".", "--exclude", "./node_modules,./.venv,./tests", "--severity-level", "medium"], {cwd: dir});
   command(python, ["-m", "compileall", "-q", "."], {cwd: dir});
   if (project.mode !== "required") return;
-  if (project.manager === "pip") {
-    const installed = command(python, ["-c", "import importlib.util; print(importlib.util.find_spec('pytest') is not None)"], {
-      cwd: dir, capture: true,
-    }).trim();
-    if (installed === "False") command(python, ["-m", "pip", "install", "pytest==" + versions.pytest], {cwd: dir});
-  }
   const report = join(work, "pytest.xml");
   command(python, ["-m", "pytest", "-q", "--junitxml", report], {cwd: dir});
   verifyEvidence(fromJUnit([readFileSync(report, "utf8")]), project.allowSkipped);

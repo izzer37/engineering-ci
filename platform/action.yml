@@ -5,6 +5,9 @@ inputs:
   operation:
     description: plan, secret-scan, verify, or gate
     required: true
+  runtime:
+    description: Absolute path to the pinned platform Node executable
+    default: node
 outputs:
   matrix:
     description: Project job matrix
@@ -23,9 +26,10 @@ runs:
       env:
         OPERATION: ${{ inputs.operation }}
         PLATFORM: ${{ github.action_path }}
+        PLATFORM_NODE: ${{ inputs.runtime }}
       run: |
         case "$OPERATION" in
-          plan) node "$PLATFORM/plan.mjs";;
-          secret-scan|verify|gate) node "$PLATFORM/entry.mjs" "$OPERATION";;
+          plan) "$PLATFORM_NODE" "$PLATFORM/plan.mjs";;
+          secret-scan|verify|gate) "$PLATFORM_NODE" "$PLATFORM/entry.mjs" "$OPERATION";;
           *) exit 64;;
         esac

@@ -93,6 +93,10 @@ jobs:
         with:
           node-version: '24.23.0'
           package-manager-cache: false
+      - name: Record the platform runtime
+        id: runtime
+        shell: bash
+        run: printf 'node=%s\n' "$(command -v node)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         if: matrix.stack == 'node'
         with:
@@ -124,6 +128,7 @@ jobs:
       - uses: $/platform
         with:
           operation: verify
+          runtime: ${{ steps.runtime.outputs.node }}
         env:
           CI_PROJECT: ${{ toJSON(matrix) }}
           WIKI_ORIGIN: ${{ vars.CI_WIKI_ORIGIN }}
