@@ -208,7 +208,7 @@ export function createPlan(files, read, options = {}) {
     if (contains("gradlew") || (!coveredByGradle(dir) && (contains("build.gradle") || contains("build.gradle.kts")))) {
       if (!contains("gradlew")) fail("Gradle project requires its wrapper in " + dir);
       const version = runtime(currentRead, dir, [".java-version"], null) ??
-        ["build.gradle.kts","build.gradle"].map(name => currentRead(joinPath(dir, name))?.match(/JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(\d+)/)?.slice(1).find(Boolean)).find(Boolean) ??
+        ["build.gradle.kts","build.gradle"].map(name => currentRead(joinPath(dir, name))?.match(/JavaLanguageVersion\.of\((\d+)\)|JavaVersion\.VERSION_(?:1_)?(\d+)/)?.slice(1).find(Boolean)).find(Boolean) ??
         rootDefaults.java;
       add(dir, "gradle", {version});
     }

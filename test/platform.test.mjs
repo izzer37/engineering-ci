@@ -67,6 +67,10 @@ test("detects JVM toolchain versions and refuses unchecked build wrappers", () =
   }).jobs;
   assert.equal(gradle.length, 1);
   assert.equal(gradle[0].version, "25");
+  assert.equal(plan({
+    "gradlew": "shim", "settings.gradle": "",
+    "build.gradle": "sourceCompatibility = JavaVersion.VERSION_1_8",
+  }).jobs[0].version, "8");
   assert.throws(() => plan({"build.gradle.kts": "{}"}), /requires its wrapper/);
 });
 
