@@ -34,6 +34,20 @@ test("workspace roots install once and independent packages remain separate", ()
   assert.equal(result.jobs.find(x => x.stack === "python").version, "3.12.12");
 });
 
+test("a workspace with source files cannot borrow another workspace's test results", () => {
+  const tree = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "package-lock.json": "{}",
+    "packages/untested/package.json": "{}",
+    "packages/untested/index.ts": "export const value = 1;",
+  };
+  assert.throws(() => plan(tree), /has source files but no test script/);
+  const approved = plan({...tree, ".engineering-ci.json": JSON.stringify({projects: {
+    "packages/untested": {tests: {mode: "none", reason: "Generated contract declarations from a verified input"}},
+  }})});
+  assert.equal(approved.jobs[0].workspaceTests[0].mode, "none");
+});
+
 test("secret policy syntax, unpinned managers and conflicting locks cannot pass", () => {
   assert.throws(() => plan({"package.json": "{}", "package-lock.json": "{}", "yarn.lock": "x"}), /Conflicting/);
   assert.throws(() => plan({"package.json": "{}", "pnpm-lock.yaml": "x"}), /Pin/);

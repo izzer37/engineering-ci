@@ -163,8 +163,9 @@ async function verifyNode(project, root, work) {
       testEnv.DATABASE_URL = pg.url;
     }
     let total = {tests: 0, skips: 0, failures: 0};
-    for (const [index, folder] of [project.dir, ...project.workspaces].entries()) {
-      const cwd = resolve(root, folder);
+    const members = [project, ...project.workspaceTests];
+    for (const [index, member] of members.entries()) {
+      const cwd = resolve(root, member.dir);
       const manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
       const scripts = manifest.scripts ?? {};
       for (const name of nodeScripts) if (scripts[name]) run(["run", name], {cwd});
@@ -172,14 +173,19 @@ async function verifyNode(project, root, work) {
         server = await startTestServer(cwd, testEnv, project.manager);
         testEnv.TEST_APP_BASE_URL = server.url;
       }
-      if (!scripts.test || project.mode === "none") continue;
+      if (!scripts.test || member.mode === "none") {
+        if (index > 0 && member.mode === "none") {
+          console.log("Tests explicitly exempted for " + member.dir + ": " + member.reason.replace(/[\r\n]+/g, " "));
+        }
+        continue;
+      }
       const kind = testKind(scripts.test);
+      let counted;
       if (kind === "node") {
         const output = run(["run", "test"], {
           cwd, capture: true, env: { ...testEnv, NODE_OPTIONS: [process.env.NODE_OPTIONS, "--test-reporter=tap"].filter(Boolean).join(" ") },
         });
-        const counted = fromTap(output);
-        total = {tests: total.tests + counted.tests, skips: total.skips + counted.skips, failures: total.failures + counted.failures};
+        counted = fromTap(output);
       } else {
         const file = join(work, "node-report-" + index + ".json");
         const opts = kind === "vitest" ? ["--reporter=json", "--outputFile=" + file] : ["--json", "--outputFile=" + file];
@@ -191,7 +197,7 @@ async function verifyNode(project, root, work) {
           if (!existsSync(file)) throw testError;
         }
         const report = readFileSync(file, "utf8");
-        const counted = fromJsJson(report);
+        counted = fromJsJson(report);
         if (testError) {
           for (const suite of JSON.parse(report).testResults ?? []) {
             for (const test of suite.assertionResults ?? []) {
@@ -200,10 +206,11 @@ async function verifyNode(project, root, work) {
           }
           throw testError;
         }
-        total = {tests: total.tests + counted.tests, skips: total.skips + counted.skips, failures: total.failures + counted.failures};
       }
+      verifyEvidence(counted, member.allowSkipped);
+      total = {tests: total.tests + counted.tests, skips: total.skips + counted.skips, failures: total.failures + counted.failures};
     }
-    if (project.mode === "required") verifyEvidence(total, project.allowSkipped);
+    if (project.mode === "required") verifyEvidence(total, total.skips);
   } finally {
     server?.stop();
     if (pg) command("docker", ["stop", pg.name], {accept: [1]});

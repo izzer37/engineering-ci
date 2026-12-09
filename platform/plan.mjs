@@ -170,10 +170,28 @@ export function createPlan(files, read, options = {}) {
         fail("packageManager must pin an exact compatible version in " + dir);
       }
       if (manager !== "npm" && !manifest.packageManager) fail("Pin the packageManager version for " + dir);
+      const workspaces = nodes.filter(node => node.dir !== dir && nodeOwner.get(node.dir) === dir);
+      const workspaceTests = workspaces.map(node => {
+        const member = policy.projects?.[node.dir];
+        if (member && Object.keys(member).some(key => key !== "tests")) {
+          fail("Node workspace members share their root stack and tooling: " + node.dir);
+        }
+        const settings = { ...policy.tests, ...own?.tests, ...member?.tests };
+        const runnable = all.some(file => file.startsWith(node.dir + "/") &&
+          /\.(?:[cm]?[jt]sx?|svelte|vue)$/i.test(file) && !/\.d\.[cm]?ts$/i.test(file));
+        if (runnable && settings.mode !== "none" && !node.info.scripts?.test) {
+          fail("Node workspace has source files but no test script: " + node.dir);
+        }
+        covered.add(node.dir);
+        return { dir: node.dir, mode: settings.mode ?? defaults.tests,
+          allowSkipped: settings.allowSkipped ?? defaults.allowSkipped, reason: settings.reason ?? "" };
+      });
+      const declared = manifest.engines?.node;
+      const engine = typeof declared === "string" && /^\d+\.\d+\.\d+$/.test(declared) ? declared : rootDefaults.node;
       add(dir, "node", {
-        version: runtime(currentRead, dir, [".node-version", ".nvmrc"], rootDefaults.node),
+        version: runtime(currentRead, dir, [".node-version", ".nvmrc"], engine),
         manager, managerVersion: manifest.packageManager?.split("@")[1] ?? "", lock: joinPath(dir, lock),
-        workspaces: nodes.filter(node => node.dir !== dir && nodeOwner.get(node.dir) === dir).map(node => node.dir),
+        workspaces: workspaces.map(node => node.dir), workspaceTests,
       });
     }
     const pythonLock = pickOne(["uv.lock", "poetry.lock", "Pipfile.lock"].filter(contains), "Python lock files in " + dir);

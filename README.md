@@ -39,7 +39,7 @@ action. `projects` reports the number of planned verification jobs.
 | Stack | Discovery and checks |
 | --- | --- |
 | Node.js / TypeScript | npm, pnpm and Yarn lock files. Supports package workspaces. Uses frozen installs, the native dependency audit, declared lint and build scripts, and Node TAP, Vitest or Jest reports. pnpm and Yarn need a pinned `packageManager` value. |
-| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. uv project groups must include the test runner. |
+| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. Python 3.10 or later. uv project groups must include the test runner. |
 | Java / Kotlin / Fabric | Gradle wrapper validation, locked Gradle dependencies, build and JUnit evidence. Maven uses its checked-in wrapper and Surefire or Failsafe reports. OSV checks JVM dependency manifests. |
 | Go | Version from `go.mod` or its toolchain line, plus vet, build, native test reports and govulncheck. |
 | Rust | Cargo workspace, checked-in lock file, pinned toolchain, format, clippy and test results. OSV scans the Cargo lock. |
@@ -49,7 +49,9 @@ action. `projects` reports the number of planned verification jobs.
 Source files without a recognized project produce a planning error. Specify an
 appropriate project manifest or an explicit exclusion for auxiliary files. A
 failed, skipped or cancelled required job cannot produce a green Quality Gate.
-Tests must execute. Exemptions appear in the job log.
+Tests must execute. Every discovered Node workspace containing source files
+needs a test script or an explicit per-directory exemption. Exemptions appear
+in the job log.
 
 ## Project policy
 
