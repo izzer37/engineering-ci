@@ -2,6 +2,6 @@
   "name": "engineering-legacy-node-fixture",
   "version": "1.0.0",
   "private": true,
-  "type": "module",
+  "type": "commonjs",
   "scripts": { "test": "node --test arithmetic.test.js" }
 }

@@ -15,7 +15,7 @@
     "pipAudit": "2.10.0",
     "ruff": "0.14.14",
     "bandit": "1.9.2",
-    "pytest": "8.4.2",
+    "pytest": "9.0.3",
     "goVuln": "1.10.0",
     "cargoAudit": "0.22.0",
     "corepack": "0.34.5"
