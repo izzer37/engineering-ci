@@ -2,8 +2,8 @@
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-curl --fail --silent --show-error --location \
-    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.tar.gz \
+curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+    https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz \
     --output "$work/maven.tar.gz"
 printf '%s  %s\n' bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978 \
     "$work/maven.tar.gz" | sha512sum -c
