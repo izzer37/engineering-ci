@@ -9,6 +9,13 @@ export const defaults = JSON.parse(readFileSync(new URL("./defaults.json", impor
 const configFile = ".engineering-ci.json";
 const ignored = /(^|\/)(?:node_modules|vendor|\.git|\.venv|target|dist|build|coverage|\.next)(\/|$)/;
 const evidenceSource = /\.(?:[cm]?[jt]sx?|py|java|kt|kts|go|rs|php|rb|cs|fs|cpp|cc|c|swift|sh|ps1|exs?|zig|dart|scala|svelte|vue)$/i;
+const languageStacks = [
+  [/\.(?:[cm]?[jt]sx?|svelte|vue)$/i, ["node"]],
+  [/\.py$/i, ["python"]],
+  [/\.(?:java|kt|kts|scala)$/i, ["gradle", "maven"]],
+  [/\.go$/i, ["go"]],
+  [/\.rs$/i, ["rust"]],
+];
 const known = new Set(["node", "python", "gradle", "maven", "go", "rust", "docker"]);
 const text = /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,47}$/;
 
@@ -245,8 +252,12 @@ export function createPlan(files, read, options = {}) {
       fail("Configured project was not detected: " + dir);
     }
   }
-  if (jobs.length === 0 && all.some(path => evidenceSource.test(path))) {
-    fail("Source code exists but no supported project was detected; configure a project or exclude auxiliary paths");
+  for (const file of all) {
+    if (!evidenceSource.test(file)) continue;
+    const languages = languageStacks.find(([pattern]) => pattern.test(file))?.[1];
+    const owned = jobs.some(job => (job.dir === "." || file.startsWith(job.dir + "/")) &&
+      (languages ? languages.includes(job.stack) : /\.(?:sh|ps1)$/i.test(file)));
+    if (!owned) fail("Source file has no supported project: " + file + ". Add a manifest or explicitly exclude auxiliary paths.");
   }
   if (jobs.length > (policy.maxJobs ?? defaults.maxJobs)) fail("Project count exceeds the CI matrix limit");
   return { jobs, kind: jobs.length ? "projects" : "content", severity: policy.severity ?? defaults.severity };

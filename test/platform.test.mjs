@@ -17,6 +17,14 @@ test("ordinary content does not fabricate a testing job", () => {
   assert.throws(() => plan({"main.ts": "const x=1"}), /no supported project/);
 });
 
+test("another project's checks do not cover an independent unconfigured source file", () => {
+  const tree = {"app/package.json": "{}", "app/package-lock.json": "{}", "app/index.js": "",
+    "service/main.py": "print('service')"};
+  assert.throws(() => plan(tree), /no supported project: service\/main.py/);
+  assert.equal(plan({...tree, "service/pyproject.toml": "[tool.ruff]"}).jobs.length, 2);
+  assert.equal(plan({...tree, ".engineering-ci.json": '{"exclude":["service"]}'}).jobs.length, 1);
+});
+
 test("workspace roots install once and independent packages remain separate", () => {
   const result = plan({
     "package.json": '{"workspaces":["packages/*"]}',
