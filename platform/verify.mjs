@@ -3,7 +3,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { command } from "./command.mjs";
+import { command, projectEnvironment } from "./command.mjs";
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { executable } from "./download.mjs";
 import { defaults } from "./plan.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "./reports.mjs";
@@ -52,7 +54,7 @@ async function startPostgres() {
     const binding = command("docker", ["port", name, "5432/tcp"], {capture: true}).trim();
     if (!/^127\.0\.0\.1:\d+$/.test(binding)) throw new Error("Database is not bound to loopback");
     for (let index = 0; index < 25; index++) {
-      const ready = command("docker", ["exec", name, "pg_isready", "-U", "postgres", "-d", "engineering_test"], {
+      const ready = command("docker", ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "engineering_test"], {
         capture: true, accept: [1, 2],
       });
       if (ready.includes("accepting connections")) {
@@ -63,6 +65,44 @@ async function startPostgres() {
     throw new Error("Disposable database did not become ready");
   } catch (error) {
     command("docker", ["stop", name], {accept: [1]});
+    throw error;
+  }
+}
+
+async function startTestServer(dir, env, manager) {
+  const socket = createServer();
+  await new Promise((ready, fail) => socket.once("error", fail).listen(0, "127.0.0.1", ready));
+  const port = socket.address().port;
+  await new Promise((ready, fail) => socket.close(err => err ? fail(err) : ready()));
+  const url = "http://127.0.0.1:" + port;
+  const child = spawn(manager, ["run", "ci:serve"], {
+    cwd: dir, detached: true, stdio: "inherit",
+    env: projectEnvironment({...ci, ...env, PORT: String(port), HOSTNAME: "127.0.0.1"}),
+  });
+  let startError;
+  child.once("error", error => { startError = error; });
+  const stop = () => {
+    if (!child.pid || child.exitCode !== null) return;
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  };
+  try {
+    for (let attempt = 0; attempt < 45; attempt++) {
+      if (startError || child.exitCode !== null) throw new Error("Disposable app process exited before readiness");
+      try {
+        const response = await fetch(url + "/api/health", {signal: AbortSignal.timeout(2000), redirect: "error"});
+        if (response.ok) return {url, stop};
+      } catch {
+        // The app may still be starting.
+      }
+      await setTimeout(1000);
+    }
+    throw new Error("Disposable app did not report healthy");
+  } catch (error) {
+    stop();
     throw error;
   }
 }
@@ -107,7 +147,7 @@ async function verifyNode(project, root, work) {
     default: throw new Error("Unsupported package manager");
   }
 
-  let pg;
+  let pg, server;
   const testEnv = {};
   try {
     if (project.integration === "postgres") {
@@ -116,10 +156,11 @@ async function verifyNode(project, root, work) {
       pg = await startPostgres();
       const fixture = join(dir, ".engineering-ci-db.sql");
       if (existsSync(fixture)) {
-        command("psql", [pg.url, "-v", "ON_ERROR_STOP=1", "-f", fixture], {cwd: dir});
+        command("docker", ["exec", "-i", pg.name, "psql", "-U", "postgres", "-d", "engineering_test", "-v", "ON_ERROR_STOP=1"], {cwd: dir, input: readFileSync(fixture, "utf8")});
       }
       run(["run", "db:migrate"], {env: {DATABASE_ADMIN_URL: pg.url}});
       testEnv.TEST_DATABASE_URL = pg.url;
+      testEnv.DATABASE_URL = pg.url;
     }
     let total = {tests: 0, skips: 0, failures: 0};
     for (const [index, folder] of [project.dir, ...project.workspaces].entries()) {
@@ -127,6 +168,10 @@ async function verifyNode(project, root, work) {
       const manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
       const scripts = manifest.scripts ?? {};
       for (const name of nodeScripts) if (scripts[name]) run(["run", name], {cwd});
+      if (index === 0 && pg && scripts["ci:serve"]) {
+        server = await startTestServer(cwd, testEnv, project.manager);
+        testEnv.TEST_APP_BASE_URL = server.url;
+      }
       if (!scripts.test || project.mode === "none") continue;
       const kind = testKind(scripts.test);
       if (kind === "node") {
@@ -145,6 +190,7 @@ async function verifyNode(project, root, work) {
     }
     if (project.mode === "required") verifyEvidence(total, project.allowSkipped);
   } finally {
+    server?.stop();
     if (pg) command("docker", ["stop", pg.name], {accept: [1]});
   }
 }

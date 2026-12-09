@@ -1,16 +1,21 @@
 
 import { spawnSync } from "node:child_process";
 
-export function command(program, args, options = {}) {
-  const env = { ...process.env, ...options.env };
+export function projectEnvironment(overrides = {}) {
+  const env = { ...process.env, ...overrides };
   for (const key of ["GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GH_TOKEN", "GITHUB_TOKEN"]) {
     delete env[key];
   }
+  return env;
+}
+
+export function command(program, args, options = {}) {
   const result = spawnSync(program, args, {
     cwd: options.cwd,
-    env,
+    env: projectEnvironment(options.env),
     encoding: "utf8",
-    stdio: options.capture ? ["ignore", "pipe", "inherit"] : "inherit",
+    input: options.input,
+    stdio: [options.input === undefined ? "ignore" : "pipe", options.capture ? "pipe" : "inherit", "inherit"],
     timeout: options.timeout ?? 300_000,
     maxBuffer: 16 * 1024 * 1024,
     shell: false,
