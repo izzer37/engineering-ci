@@ -56,8 +56,12 @@ export function validateProject(project) {
       if (!validPaths(project.lockFiles) || !validPaths(project.members)) throw new Error("Invalid planned Gradle project");
       break;
     case "rust":
-      if (!safeDir(project.lock) || !validPaths(project.members) || !Array.isArray(project.components) ||
+      if (!safeDir(project.lock) || !validPaths(project.members) || !["minimal", "default", "complete"].includes(project.profile) ||
+          !Array.isArray(project.components) ||
           !Array.isArray(project.targets)) throw new Error("Invalid planned Rust project");
+      break;
+    case "docker":
+      if (!safeDir(project.context)) throw new Error("Invalid planned Docker context");
       break;
     case "go":
       if (project.workspace !== "" && !safeDir(project.workspace)) throw new Error("Invalid planned Go workspace");

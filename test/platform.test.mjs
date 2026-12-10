@@ -7,7 +7,7 @@ import { publicEnvironment } from "../platform/environment.mjs";
 import { command, projectEnvironment } from "../platform/command.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "../platform/reports.mjs";
 import { scanRange } from "../platform/secrets.mjs";
-import { testKind, validateOsvReport } from "../platform/verify.mjs";
+import { mavenComponents, testKind, validateOsvReport } from "../platform/verify.mjs";
 import { validateProject } from "../platform/model.mjs";
 
 function plan(tree, options) {
@@ -41,7 +41,7 @@ test("ordinary content does not fabricate a testing job", () => {
 test("another project's checks do not cover an independent unconfigured source file", () => {
   const tree = {"app/package.json": '{"scripts":{"test":"node --test"}}', "app/package-lock.json": "{}", "app/index.js": "",
     "service/main.py": "print('service')"};
-  assert.throws(() => plan(tree), /no supported project: service\/main.py/);
+  assert.deepEqual(plan(tree).jobs.map(({dir, stack}) => [dir, stack]), [[".", "python"], ["app", "node"]]);
   assert.equal(plan({...tree, "service/pyproject.toml": "[tool.ruff]"}).jobs.length, 2);
   assert.equal(plan({...tree, ".engineering-ci.json": '{"exclude":["service"]}'}).jobs.length, 1);
 });
@@ -290,4 +290,14 @@ test("captures process status, reports failures and times out waiting workers", 
   assert.deepEqual(ok, {status: 0, stdout: "ok"});
   await assert.rejects(command(process.execPath, ["-e", "process.exit(3)"]), /failed \(3\)/);
   await assert.rejects(command(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {timeout: 50}), /timed out/);
+});
+
+test("keeps Maven test-scope transitive dependencies in the audit inventory", () => {
+  const coordinates = {groupId: "org.example.fixture", artifactId: "sample", version: "1.0.0"};
+  const transitive = {groupId: "org.example.test", artifactId: "transitive", version: "1.1.0", scope: "test"};
+  const tree = {...coordinates, children: [{...coordinates, artifactId: "unit", scope: "test", children: [transitive]}]};
+  assert.deepEqual(mavenComponents(tree).map(({purl}) => purl), [
+    "pkg:maven/org.example.fixture/unit@1.0.0", "pkg:maven/org.example.test/transitive@1.1.0",
+  ]);
+  assert.throws(() => mavenComponents({...coordinates, children: [{}]}), /invalid dependency coordinates/);
 });

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { defaults, safeDir, stacks, validateProject } from "./model.mjs";
+import { checkShellSource, validateTrackedLinks } from "./source-checks.mjs";
 import { publicEnvironment } from "./environment.mjs";
 import { beneath, goVersion, goWorkspaceMembers, gradleProjects, joinPath, mavenManifest, matchesWorkspace, nodeWorkspacePatterns, parsedToml, patterns } from "./manifests.mjs";
 
@@ -60,11 +61,12 @@ export function loadPolicy(read) {
     for (const [dir, project] of Object.entries(config.projects)) {
       if (!safeDir(dir)) fail("Invalid configured project directory");
       if ((config.exclude ?? []).some(excluded => dir === excluded || beneath(excluded, dir))) fail("Configured project is excluded: " + dir);
-      keys(project, ["stack", "version", "tests", "cache", "integration"], "project " + dir);
+      keys(project, ["stack", "version", "tests", "cache", "integration", "dockerContext"], "project " + dir);
       field(project.stack, value => stacks.has(value), "stack");
       field(project.version, value => typeof value === "string" && text.test(value), "runtime version");
       field(project.cache, boolean, "project cache");
       field(project.integration, value => value === "postgres", "integration profile");
+      field(project.dockerContext, safeDir, "Docker build context");
       tests(project.tests, "test policy for " + dir);
     }
   }
@@ -183,6 +185,10 @@ export function createPlan(files, read, options = {}) {
   const python = new Map(directories.filter(dir => has(dir, "pyproject.toml")).map(dir =>
     [dir, parsedToml(currentRead(joinPath(dir, "pyproject.toml")), joinPath(dir, "pyproject.toml"))]));
   const uvOwners = workspaceOwners(python, manifest => manifest.tool?.uv?.workspace);
+  const pythonRoots = new Set(directories.filter(dir => ["pyproject.toml", "uv.lock", "requirements.txt",
+    "requirements-dev.txt", "setup.py"].some(name => has(dir, name))));
+  const implicitPython = all.some(file => file.endsWith(".py") &&
+    ![...pythonRoots].some(dir => beneath(dir, file)));
   function ownedMembers(owners, dir) {
     return [...owners].filter(([, owner]) => owner === dir).map(([member]) => member);
   }
@@ -228,7 +234,8 @@ export function createPlan(files, read, options = {}) {
     covered.add(dir);
   }
 
-  for (const dir of directories) {
+  const projectDirs = implicitPython && !directories.includes(root) ? [root, ...directories] : directories;
+  for (const dir of projectDirs) {
     const own = policy.projects?.[dir];
     const contains = name => has(dir, name);
     if (nodeOwner.get(dir) === dir) {
@@ -270,8 +277,7 @@ export function createPlan(files, read, options = {}) {
       });
     }
     const pythonLock = pickOne(["uv.lock", "poetry.lock", "Pipfile.lock"].filter(contains), "Python lock files in " + dir);
-    const pythonRoot = contains("pyproject.toml") || contains("requirements.txt") || contains("requirements-dev.txt") || contains("setup.py") ||
-      (dir === root && !nodes.some(node => node.dir === dir) && all.some(path => posix.dirname(path) === dir && path.endsWith(".py")));
+    const pythonRoot = pythonRoots.has(dir) || (dir === root && implicitPython);
     if (uvOwners.has(dir)) {
       if (own) fail("Configure uv workspace members through their root: " + dir);
       covered.add(dir);
@@ -327,13 +333,13 @@ export function createPlan(files, read, options = {}) {
         fail("Pin the Rust toolchain in " + dir);
       }
       add(dir, "rust", {
-        version, components: patterns(toolchain.components, "Rust components"), targets: patterns(toolchain.targets, "Rust targets"),
+        version, profile: toolchain.profile ?? "minimal", components: patterns(toolchain.components, "Rust components"), targets: patterns(toolchain.targets, "Rust targets"),
         lock: joinPath(dir, "Cargo.lock"), members: [dir, ...ownedMembers(rustOwners, dir)].sort(),
       });
     }
     if (contains("Dockerfile")) {
       if (own?.tests?.mode === "required" && (!own.stack || own.stack === "docker")) fail("Docker does not define a test runner in " + dir);
-      add(dir, "docker", { mode: "none", reason: "Container build and image audit" });
+      add(dir, "docker", { mode: "none", reason: "Container build and image audit", context: own?.dockerContext ?? dir });
     }
     if (own?.stack && !jobs.some(job => job.dir === dir && job.stack === own.stack)) {
       fail("Configured " + own.stack + " project has no supported manifest in " + dir);
@@ -357,7 +363,10 @@ export function createPlan(files, read, options = {}) {
       Buffer.byteLength(JSON.stringify({include: jobs})) > 98_304) {
     fail("Project matrix exceeds the CI output budget");
   }
-  return { jobs, kind: jobs.length ? "projects" : "content", severity: policy.severity ?? defaults.severity };
+  const shell = all.filter(file => /\.(?:sh|ps1)$/i.test(file));
+  const links = (options.specialPaths ?? []).filter(entry => entry.mode === "120000" && beneath(root, entry.path) &&
+    !(policy.exclude ?? []).some(dir => entry.path === dir || beneath(dir, entry.path))).map(entry => entry.path);
+  return {jobs, shell, links, kind: jobs.length ? "projects" : "content", severity: policy.severity ?? defaults.severity};
 }
 
 function trackedEntries(root) {
@@ -383,6 +392,8 @@ if (import.meta.main) {
     const result = createPlan(files, path => available.has(path) ? readFileSync(join(cwd, path), "utf8") : undefined, {
       specialPaths, directory: process.env.CI_DIRECTORY, node: process.env.CI_NODE, python: process.env.CI_PYTHON, java: process.env.CI_JAVA,
     });
+    validateTrackedLinks(cwd, result.links, files);
+    await checkShellSource(cwd, result.shell);
     const matrix = {include: result.jobs.length ? result.jobs : [{id: "content", dir: ".", stack: "content"}]};
     if (process.env.GITHUB_OUTPUT) {
       appendFileSync(process.env.GITHUB_OUTPUT, "matrix=" + JSON.stringify(matrix) + "\ncount=" +

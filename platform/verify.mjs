@@ -348,7 +348,7 @@ async function verifyPython(project, dir, work, environment) {
   }
 }
 
-export function validateOsvReport(data, status) {
+export function validateOsvReport(data, status, dir = ".", expected = []) {
   const report = JSON.parse(data);
   if (!Array.isArray(report?.results)) throw new Error("OSV returned no usable dependency report");
   const affected = report.results.flatMap(result => {
@@ -365,21 +365,70 @@ export function validateOsvReport(data, status) {
     });
   });
   if (status === 1 && !affected.length) throw new Error("OSV failed without a usable advisory report");
+  const sources = new Set(report.results.map(result => resolve(dir, result.source.path)));
+  for (const file of expected) {
+    if (!sources.has(resolve(dir, file))) throw new Error("OSV did not return a dependency inventory for " + file);
+  }
   return affected;
 }
 
-async function osv(project, work, dir, manifests) {
+async function osv(project, work, dir, manifests, sbom = false) {
   if (manifests.length === 0) throw new Error("No dependency inventory for " + project.stack);
   const bin = await executable("osv-scanner", work);
   const config = join(work, "osv-scanner.toml");
   writeFileSync(config, "# Engineering CI defaults\n", {mode: 0o600});
-  const {stdout, status} = await command(bin, ["scan", "source", "--config=" + config, "--format=json",
-    ...manifests.map(file => "--lockfile=" + file)], {cwd: dir, capture: true, accept: [1], result: true});
-  const affected = validateOsvReport(stdout, status);
+  const {stdout, status} = await command(bin, ["scan", "source", "--config=" + config, "--format=json", "--all-packages",
+    ...manifests.map(file => (sbom ? "--sbom=" : "--lockfile=") + file)], {cwd: dir, capture: true, accept: [1], result: true});
+  const expected = sbom ? manifests : manifests.filter(file => {
+    const source = readFileSync(resolve(dir, file), "utf8");
+    if (project.stack === "gradle") return /^[^#\s][^=\r\n]*:[^=\r\n]+=/m.test(source);
+    if (project.stack === "rust") return /^source\s*=\s*"registry\+/m.test(source);
+    return false;
+  });
+  const affected = validateOsvReport(stdout, status, dir, expected);
   if (affected.length) {
     for (const item of affected.slice(0, 100)) console.error("Dependency advisory: " + JSON.stringify(item));
     throw new Error("OSV found " + affected.length + " advisory entries for " + project.stack + " dependencies");
   }
+}
+
+export function mavenComponents(tree) {
+  const components = new Map();
+  function visit(node, root = false) {
+    if (!node || ![node.groupId, node.artifactId, node.version].every(field => typeof field === "string" && field)) {
+      throw new Error("Maven returned invalid dependency coordinates");
+    }
+    if (!root) {
+      const {groupId: group, artifactId: name, version} = node;
+      const purl = "pkg:maven/" + [group, name].map(encodeURIComponent).join("/") + "@" + encodeURIComponent(version);
+      components.set(purl, {type: "library", group, name, version, purl});
+    }
+    const {children = []} = node;
+    if (!Array.isArray(children)) throw new Error("Maven returned an invalid dependency tree");
+    for (const child of children) visit(child);
+  }
+  visit(tree, true);
+  return [...components.values()];
+}
+
+async function auditMaven(project, work, cwd, root) {
+  const file = "target/engineering-ci-" + process.pid + "/dependencies.json";
+  await command("bash", ["./mvnw", "--batch-mode",
+    "org.apache.maven.plugins:maven-dependency-plugin:3.9.0:tree",
+    "-DoutputType=json", "-DoutputFile=" + file, "-DappendOutput=false",
+  ], {cwd, timeout: 480_000});
+  const components = new Map();
+  for (const member of project.members) {
+    const path = resolve(root, member, file);
+    if (!existsSync(path)) throw new Error("Missing resolved Maven dependency inventory for " + member);
+    const tree = JSON.parse(readFileSync(path, "utf8"));
+    for (const component of mavenComponents(tree)) components.set(component.purl, component);
+  }
+  if (!components.size) return;
+  const sbom = join(work, "maven.cdx.json");
+  writeFileSync(sbom, JSON.stringify({bomFormat: "CycloneDX", specVersion: "1.5", version: 1,
+    components: [...components.values()]}), {mode: 0o600});
+  await osv(project, work, cwd, [sbom], true);
 }
 
 function jvmEvidence(project, root, started, stack) {
@@ -435,7 +484,7 @@ async function verifier(project, root, work, environment) {
     case "maven": {
       if (!existsSync(join(cwd, "mvnw"))) throw new Error("A checked-in Maven wrapper is required");
       wrapperProperties(readFileSync(join(cwd, ".mvn", "wrapper", "maven-wrapper.properties"), "utf8"));
-      await osv(project, work, cwd, project.manifests);
+      await auditMaven(project, work, cwd, root);
       const started = Date.now();
       await command("bash", ["./mvnw", "--batch-mode", "clean", "verify",
         ...(project.mode === "none" ? ["-DskipTests", "-DskipITs"] : [])], {cwd, env: environment, timeout: 1_200_000});
@@ -454,7 +503,7 @@ async function verifier(project, root, work, environment) {
       const rust = "+" + project.version;
       await osv(project, work, cwd, ["Cargo.lock"]);
       const components = [...new Set(["rustfmt", "clippy", ...project.components])];
-      await command("rustup", ["toolchain", "install", project.version, "--profile", "minimal", "--component", components.join(","),
+      await command("rustup", ["toolchain", "install", project.version, "--profile", project.profile, "--component", components.join(","),
         ...(project.targets.length ? ["--target", project.targets.join(",")] : [])], {cwd});
       await command("cargo", [rust, "fmt", "--all", "--", "--check"], {cwd});
       await command("cargo", [rust, "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"], {cwd, env: environment});
@@ -465,7 +514,7 @@ async function verifier(project, root, work, environment) {
     }
     case "docker": {
       const tag = "local/engineering-" + project.id + ":verification";
-      await command("docker", ["build", "--pull", "--tag", tag, "."], {cwd});
+      await command("docker", ["build", "--pull", "--file", join(cwd, "Dockerfile"), "--tag", tag, resolve(root, project.context)], {cwd});
       const trivy = await executable("trivy", work);
       const levels = project.severity === "critical" ? "CRITICAL,UNKNOWN" :
         project.severity === "moderate" ? "MEDIUM,HIGH,CRITICAL,UNKNOWN" : "HIGH,CRITICAL,UNKNOWN";
