@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { defaults, safeDir, stacks, validateProject } from "./model.mjs";
 import { publicEnvironment } from "./environment.mjs";
 import { beneath, goVersion, goWorkspaceMembers, gradleProjects, joinPath, mavenManifest, matchesWorkspace, nodeWorkspacePatterns, parsedToml, patterns } from "./manifests.mjs";
 
-export const defaults = JSON.parse(readFileSync(new URL("./defaults.json", import.meta.url), "utf8"));
 const configFile = ".engineering-ci.json";
 const evidenceSource = /\.(?:[cm]?[jt]sx?|py|java|kt|kts|go|rs|php|rb|cs|fs|cpp|cc|cxx|c|h|hpp|sql|lua|ipynb|swift|sh|ps1|exs?|zig|dart|scala|svelte|vue)$/i;
 const languageStacks = [
@@ -16,15 +16,10 @@ const languageStacks = [
   [/\.go$/i, ["go"]],
   [/\.rs$/i, ["rust"]],
 ];
-const known = new Set(["node", "python", "gradle", "maven", "go", "rust", "docker"]);
 const text = /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,47}$/;
 
 function fail(message) { throw new Error(message); }
 function object(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
-function safeDir(value) {
-  return value === "." || (typeof value === "string" && value.length <= 160 &&
-    /^[\p{L}\p{M}\p{N}_.@ /+-]+$/u.test(value) && value.split("/").every(part => part && part !== "." && part !== ".."));
-}
 function field(value, valid, name) {
   if (value !== undefined && !valid(value)) fail("Invalid " + name);
   return value;
@@ -66,7 +61,7 @@ export function loadPolicy(read) {
       if (!safeDir(dir)) fail("Invalid configured project directory");
       if ((config.exclude ?? []).some(excluded => dir === excluded || beneath(excluded, dir))) fail("Configured project is excluded: " + dir);
       keys(project, ["stack", "version", "tests", "cache", "integration"], "project " + dir);
-      field(project.stack, value => known.has(value), "stack");
+      field(project.stack, value => stacks.has(value), "stack");
       field(project.version, value => typeof value === "string" && text.test(value), "runtime version");
       field(project.cache, boolean, "project cache");
       field(project.integration, value => value === "postgres", "integration profile");
@@ -219,7 +214,7 @@ export function createPlan(files, read, options = {}) {
     if (!safeDir(dir)) fail("Unsafe project directory");
     const {mode, allowSkipped, reason = ""} = testSettings(dir);
     if (own?.integration && stack !== "node") fail("PostgreSQL integration requires a Node project in " + dir);
-    jobs.push({
+    jobs.push(validateProject({
       id: stack + "-" + createHash("sha256").update(dir).digest("hex").slice(0, 10),
       dir, stack, mode, allowSkipped,
       reason,
@@ -229,7 +224,7 @@ export function createPlan(files, read, options = {}) {
       integration: own?.integration ?? "",
       ...extra,
       ...(own?.version ? {version: own.version} : {}),
-    });
+    }));
     covered.add(dir);
   }
 

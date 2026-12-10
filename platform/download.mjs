@@ -9,16 +9,19 @@ import { command } from "./command.mjs";
 
 const tools = {
   gitleaks: {
+    asset: "https://api.github.com/repos/gitleaks/gitleaks/releases/assets/378332058",
     url: "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
     sha256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
     tar: true,
   },
   trivy: {
+    asset: "https://api.github.com/repos/aquasecurity/trivy/releases/assets/816999499",
     url: "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
     sha256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
     tar: true,
   },
   "osv-scanner": {
+    asset: "https://api.github.com/repos/google/osv-scanner/releases/assets/726165286",
     url: "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64",
     sha256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8",
   },
@@ -29,10 +32,11 @@ async function download(tool, pin, file) {
   for (let attempt = 0; attempt < 3; attempt++) {
     let response;
     try {
-      response = await fetch(pin.url, {signal: AbortSignal.timeout(45_000)});
-      if (!response.ok || !response.body) {
+      response = await fetch(attempt === 1 ? pin.asset : pin.url, {
+        signal: AbortSignal.timeout(45_000), headers: {Accept: "application/octet-stream"},
+      });
+      if (!response.ok || !response.body || response.headers.get("content-type")?.includes("application/json")) {
         await response.body?.cancel();
-        if (response.status !== 429 && response.status < 500) break;
         throw new Error("HTTP " + response.status);
       }
       if (Number(response.headers.get("content-length")) > maxBytes) {
@@ -71,7 +75,7 @@ export async function executable(tool, target) {
   const file = path + (pin.tar ? ".tar.gz" : ".download");
   await download(tool, pin, file);
 
-  if (pin.tar) command("tar", ["-C", target, "-xzf", file, tool]);
+  if (pin.tar) await command("tar", ["-C", target, "-xzf", file, tool]);
   else await rename(file, path);
   await chmod(path, 0o700);
   return path;

@@ -23,9 +23,13 @@ jobs:
         run: |
           set -euo pipefail
           tool=$(mktemp -d)
-          curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
-            --output "$tool/actionlint.tar.gz"
+          if ! curl --fail --silent --show-error --location --retry 1 \
+              https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+              --output "$tool/actionlint.tar.gz"; then
+            curl --fail --silent --show-error --location --retry 2 -H "Accept: application/octet-stream" \
+              https://api.github.com/repos/rhysd/actionlint/releases/assets/384924896 \
+              --output "$tool/actionlint.tar.gz"
+          fi
           printf '%s  %s\n' 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
             "$tool/actionlint.tar.gz" | sha256sum -c
           tar -C "$tool" -xzf "$tool/actionlint.tar.gz" actionlint

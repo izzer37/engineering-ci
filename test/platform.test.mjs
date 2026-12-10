@@ -4,10 +4,11 @@ import { test } from "node:test";
 import { createPlan } from "../platform/plan.mjs";
 import { gate } from "../platform/entry.mjs";
 import { publicEnvironment } from "../platform/environment.mjs";
-import { projectEnvironment } from "../platform/command.mjs";
+import { command, projectEnvironment } from "../platform/command.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "../platform/reports.mjs";
 import { scanRange } from "../platform/secrets.mjs";
 import { testKind, validateOsvReport } from "../platform/verify.mjs";
+import { validateProject } from "../platform/model.mjs";
 
 function plan(tree, options) {
   const files = Object.keys(tree);
@@ -155,13 +156,13 @@ test("test reports fail on no tests, unexpected skips and malformed counts", () 
   assert.throws(() => verifyEvidence(fromRust("test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out")), /Unexpected/);
 });
 
-test("secrets scanner uses all history when there is no push base and refuses incomplete PR history", () => {
+test("secrets scanner uses all history when there is no push base and refuses incomplete PR history", async () => {
   const head = "a".repeat(40);
   const base = "b".repeat(40);
-  assert.equal(scanRange("push", "0".repeat(40), head, () => assert.fail()), head);
-  assert.equal(scanRange("pull_request", base, head, () => base + "\n"), base + ".." + head);
-  assert.throws(() => scanRange("pull_request", "", head, () => ""), /base is missing/);
-  assert.throws(() => scanRange("pull_request", base, head, () => ""), /complete/);
+  assert.equal(await scanRange("push", "0".repeat(40), head, () => assert.fail()), head);
+  assert.equal(await scanRange("pull_request", base, head, () => base + "\n"), base + ".." + head);
+  await assert.rejects(() => scanRange("pull_request", "", head, () => ""), /base is missing/);
+  await assert.rejects(() => scanRange("pull_request", base, head, () => ""), /complete/);
 });
 
 test("charges each Node package for tests in its own source tree", () => {
@@ -263,4 +264,30 @@ test("rejects incomplete OSV results and distinguishes a failure report", () => 
   assert.deepEqual(validateOsvReport('{"results":[]}', 0), []);
   assert.throws(() => validateOsvReport('{"results":[]}', 1), /failed without/);
   assert.throws(() => validateOsvReport('{"results":[{"source":{"path":"Cargo.lock"}}]}', 0), /incomplete/);
+});
+
+test("checks parsed project plans again before running tools", () => {
+  const project = plan({"go.mod": "module example.test/project\ngo 1.27.5"}).jobs[0];
+  assert.equal(validateProject(project), project);
+  assert.throws(() => validateProject({...project, workspace: "../untracked"}), /Go workspace/);
+  assert.throws(() => validateProject({...project, version: "latest"}), /runtime version/);
+});
+
+test("assigns Go modules to their shared go.work file", () => {
+  const result = plan({
+    "go.work": "go 1.27.5\nuse (\n  ./pkg/a\n  ./pkg/b\n)\n",
+    "pkg/a/go.mod": "module example.test/a\ngo 1.27.4\n",
+    "pkg/b/go.mod": "module example.test/b\ngo 1.27.4\n",
+    "tools/go.mod": "module example.test/tools\ngo 1.27.3\n",
+  });
+  assert.deepEqual(result.jobs.map(({workspace, version}) => [workspace, version]), [
+    ["go.work", "1.27.5"], ["go.work", "1.27.5"], ["", "1.27.3"],
+  ]);
+});
+
+test("captures process status, reports failures and times out waiting workers", async () => {
+  const ok = await command(process.execPath, ["-e", "process.stdout.write('ok')"], {capture: true, result: true});
+  assert.deepEqual(ok, {status: 0, stdout: "ok"});
+  await assert.rejects(command(process.execPath, ["-e", "process.exit(3)"]), /failed \(3\)/);
+  await assert.rejects(command(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {timeout: 50}), /timed out/);
 });

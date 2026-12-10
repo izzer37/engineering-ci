@@ -3,11 +3,12 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { basename, delimiter, join, relative, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { command, projectEnvironment } from "./command.mjs";
+import { fileURLToPath } from "node:url";
+import { command, projectEnvironment, stopProcessGroup } from "./command.mjs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { executable } from "./download.mjs";
-import { defaults } from "./plan.mjs";
+import { defaults, validateProject } from "./model.mjs";
 import { parsedToml } from "./manifests.mjs";
 import { publicEnvironment } from "./environment.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "./reports.mjs";
@@ -47,13 +48,13 @@ export function testKind(script) {
 async function startPostgres() {
   const name = "engineering-test-pg-" + process.pid;
   const pwd = "ci-postgres-only";
-  command("docker", ["run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=" + pwd,
-    "-e", "POSTGRES_DB=engineering_test", "-p", "127.0.0.1::5432", "postgres:15-alpine"]);
+  await command("docker", ["run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=" + pwd,
+    "-e", "POSTGRES_DB=engineering_test", "-p", "127.0.0.1::5432", "postgres:15-alpine@sha256:4d19eae3dfa404d597863062ea78fcf2874839e43ea13b5e04716d57aa081c2c"]);
   try {
-    const binding = command("docker", ["port", name, "5432/tcp"], {capture: true}).trim();
+    const binding = (await command("docker", ["port", name, "5432/tcp"], {capture: true, timeout: 5_000})).trim();
     if (!/^127\.0\.0\.1:\d+$/.test(binding)) throw new Error("Database is not bound to loopback");
     for (let index = 0; index < 25; index++) {
-      const ready = command("docker", ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "engineering_test"], {
+      const ready = await command("docker", ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "engineering_test"], {
         capture: true, accept: [1, 2], timeout: 2_000, result: true,
       });
       if (ready.status === 0) {
@@ -63,7 +64,7 @@ async function startPostgres() {
     }
     throw new Error("Disposable database did not become ready");
   } catch (error) {
-    try { command("docker", ["stop", name], {timeout: 12_000}); }
+    try { await command("docker", ["stop", name], {timeout: 12_000}); }
     catch { console.warn("Could not stop disposable PostgreSQL"); }
     throw error;
   }
@@ -81,16 +82,7 @@ async function startTestServer(dir, env, manager, toolEnv) {
   });
   let startError;
   child.once("error", error => { startError = error; });
-  const stop = async () => {
-    if (!child.pid) return;
-    try {
-      process.kill(-child.pid, "SIGTERM");
-      await setTimeout(500);
-      process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
-  };
+  const stop = () => stopProcessGroup(child);
   try {
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
@@ -119,33 +111,33 @@ async function verifyNode(project, root, work, environment) {
     const prefix = join(work, "node-tools");
     const bin = join(prefix, "bin");
     const tool = npm ? "npm@" + project.managerVersion.split("+")[0] : "corepack@" + versions.corepack;
-    command("npm", ["install", "--global", "--prefix", prefix, "--ignore-scripts",
+    await command("npm", ["install", "--global", "--prefix", prefix, "--ignore-scripts",
       "--registry=https://registry.npmjs.org", tool], {cwd: work, env: ci});
     toolEnv.PATH = bin + delimiter + process.env.PATH;
-    if (!npm) command(join(bin, "corepack"), ["enable", "--install-directory", bin, project.manager], {cwd: work, env: toolEnv});
+    if (!npm) await command(join(bin, "corepack"), ["enable", "--install-directory", bin, project.manager], {cwd: work, env: toolEnv});
   }
   const run = (args, options = {}) => command(project.manager, args, {
     ...options, cwd: options.cwd ?? dir, env: {...toolEnv, ...options.env},
   });
-  const actual = run(["--version"], {capture: true}).trim();
+  const actual = (await run(["--version"], {capture: true})).trim();
   if (project.managerVersion && actual !== project.managerVersion.split("+")[0]) {
     throw new Error("Selected " + project.manager + " version differs from the plan");
   }
   const severity = project.severity;
   switch (project.manager) {
     case "npm":
-      run(["audit", "--include=dev", "--audit-level=" + severity]);
-      run(["ci", "--no-audit", "--no-fund"], {env: environment});
+      await run(["audit", "--include=dev", "--audit-level=" + severity]);
+      await run(["ci", "--no-audit", "--no-fund"], {env: environment});
       break;
     case "pnpm":
-      run(["audit", "--audit-level", severity]);
-      run(["install", "--frozen-lockfile"], {env: environment});
+      await run(["audit", "--audit-level", severity]);
+      await run(["install", "--frozen-lockfile"], {env: environment});
       break;
     case "yarn": {
       const classic = actual.startsWith("1.");
       const install = classic ? "--frozen-lockfile" : "--immutable";
       if (classic) {
-        const output = run(["audit", "--json"], {capture: true, accept: Array.from({length: 31}, (_, i) => i + 1)});
+        const output = await run(["audit", "--json"], {capture: true, accept: Array.from({length: 31}, (_, i) => i + 1)});
         const messages = output.trim().split("\n").map(row => JSON.parse(row));
         const result = messages.find(message => message.type === "auditSummary")?.data?.vulnerabilities;
         if (!result || messages.some(message => message.type === "error") ||
@@ -157,12 +149,12 @@ async function verifyNode(project, root, work, environment) {
           throw new Error("Yarn dependency advisories exceed the configured severity");
         }
       } else {
-        run(["install", install, "--mode=skip-build"]);
-        run(["npm", "audit", "--all", "--recursive", "--severity", severity], {
+        await run(["install", install, "--mode=skip-build"]);
+        await run(["npm", "audit", "--all", "--recursive", "--severity", severity], {
           env: {YARN_NPM_AUDIT_EXCLUDE: "", YARN_NPM_AUDIT_IGNORE_ADVISORIES: ""},
         });
       }
-      run(["install", install], {env: environment});
+      await run(["install", install], {env: environment});
       break;
     }
     default: throw new Error("Unsupported package manager");
@@ -178,9 +170,9 @@ async function verifyNode(project, root, work, environment) {
       const fixture = join(dir, ".engineering-ci-db.sql");
       if (existsSync(fixture)) {
         if (statSync(fixture).size > 1_048_576) throw new Error("PostgreSQL fixture SQL exceeds 1 MiB");
-        command("docker", ["exec", "-i", pg.name, "psql", "-U", "postgres", "-d", "engineering_test", "-v", "ON_ERROR_STOP=1"], {cwd: dir, input: readFileSync(fixture, "utf8")});
+        await command("docker", ["exec", "-i", pg.name, "psql", "-U", "postgres", "-d", "engineering_test", "-v", "ON_ERROR_STOP=1"], {cwd: dir, input: readFileSync(fixture, "utf8")});
       }
-      run(["run", "db:migrate"], {env: {...environment, DATABASE_ADMIN_URL: pg.url}});
+      await run(["run", "db:migrate"], {env: {...environment, DATABASE_ADMIN_URL: pg.url}});
       testEnv.TEST_DATABASE_URL = pg.url;
       testEnv.DATABASE_URL = pg.url;
     }
@@ -189,7 +181,7 @@ async function verifyNode(project, root, work, environment) {
       const cwd = resolve(root, member.dir);
       const manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
       const scripts = manifest.scripts ?? {};
-      for (const name of nodeScripts) if (scripts[name]) run(["run", name], {cwd, env: environment});
+      for (const name of nodeScripts) if (scripts[name]) await run(["run", name], {cwd, env: environment});
       if (index === 0 && pg && scripts["ci:serve"]) {
         server = await startTestServer(cwd, testEnv, project.manager, toolEnv);
         testEnv.TEST_APP_BASE_URL = server.url;
@@ -206,7 +198,7 @@ async function verifyNode(project, root, work, environment) {
       const kind = testKind(scripts.test);
       let counted;
       if (kind === "node") {
-        const output = run(["run", "test"], {
+        const output = await run(["run", "test"], {
           cwd, capture: true, showOutputOnFailure: true, env: { ...testEnv, NODE_OPTIONS: "--test-reporter=tap" },
         });
         counted = fromTap(output);
@@ -215,7 +207,7 @@ async function verifyNode(project, root, work, environment) {
         const opts = kind === "vitest" ? ["--reporter=json", "--outputFile=" + file] : ["--json", "--outputFile=" + file];
         let testError;
         try {
-          run(["run", "test", ...(project.manager === "npm" ? ["--"] : []), ...opts], {cwd, env: testEnv});
+          await run(["run", "test", ...(project.manager === "npm" ? ["--"] : []), ...opts], {cwd, env: testEnv});
         } catch (error) {
           testError = error;
           if (!existsSync(file)) throw testError;
@@ -239,7 +231,7 @@ async function verifyNode(project, root, work, environment) {
     try {
       await server?.stop();
     } finally {
-      if (pg) command("docker", ["stop", pg.name], {timeout: 12_000, accept: [1]});
+      if (pg) await command("docker", ["stop", pg.name], {timeout: 12_000, accept: [1]});
     }
   }
 }
@@ -255,51 +247,58 @@ function pinnedRequirements(path) {
 async function verifyPython(project, dir, work, environment) {
   const tools = join(work, "tool-env");
   const runtime = join(work, "runtime");
-  command("python", ["-m", "venv", tools], {cwd: dir});
+  await command("python", ["-I", "-m", "venv", tools], {cwd: work});
   const tool = name => join(tools, "bin", name);
-  command(tool("python"), ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
-  command(tool("python"), ["-m", "pip", "install", "ruff==" + versions.ruff, "bandit==" + versions.bandit,
-    "pip-audit==" + versions.pipAudit, ...(project.manager === "uv" ? ["uv==" + versions.uv] : [])], {cwd: dir});
+  const toolsLock = fileURLToPath(new URL("./python-tools.lock", import.meta.url));
+  await command(tool("python"), ["-I", "-m", "pip", "install", "--require-hashes", "--only-binary=:all:",
+    "-r", toolsLock], {cwd: work});
   const python = join(runtime, "bin", "python");
   if (project.manager === "uv") {
-    const interpreter = command("python", ["-I", "-c", "import sys; print(sys.executable)"], {cwd: work, capture: true}).trim();
-    command(tool("uv"), ["sync", "--locked", "--no-python-downloads", "--python", interpreter,
+    const interpreter = (await command("python", ["-I", "-c", "import sys; print(sys.executable)"], {cwd: work, capture: true})).trim();
+    await command(tool("uv"), ["sync", "--locked", "--no-python-downloads", "--python", interpreter,
       ...(project.members.length ? ["--all-packages"] : [])], {cwd: dir, env: {...environment, UV_PROJECT_ENVIRONMENT: runtime}});
   } else {
-    command("python", ["-m", "venv", runtime], {cwd: dir});
-    command(python, ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
+    await command("python", ["-I", "-m", "venv", runtime], {cwd: work});
+    await command(python, ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
     const names = ["requirements.txt", "requirements-dev.txt"].filter(name => existsSync(join(dir, name)));
     for (const name of names) pinnedRequirements(join(dir, name));
-    if (names.length) command(python, ["-I", "-m", "pip", "install", "--no-deps", ...names.flatMap(name => ["-r", name])], {cwd: dir, env: environment});
+    if (names.length) await command(python, ["-I", "-m", "pip", "install", "--no-deps", ...names.flatMap(name => ["-r", name])], {cwd: dir, env: environment});
     const manifest = join(dir, "pyproject.toml");
     const metadata = existsSync(manifest) ? parsedToml(readFileSync(manifest, "utf8"), manifest) : {};
     if (existsSync(join(dir, "setup.py")) || metadata["build-system"] || metadata.project) {
       if (!names.length) throw new Error("Packaged Python projects must lock their build and runtime dependencies");
-      command(python, ["-I", "-m", "pip", "install", "--no-build-isolation", "--no-deps", "."], {cwd: dir, env: environment});
+      await command(python, ["-I", "-m", "pip", "install", "--no-build-isolation", "--no-deps", "."], {cwd: dir, env: environment});
     }
   }
-  command(python, ["-I", "-c", "import sys; sys.exit(sys.prefix == sys.base_prefix)"], {cwd: work});
+  await command(python, ["-I", "-c", "import sys; sys.exit(sys.prefix == sys.base_prefix)"], {cwd: work});
   if (project.mode === "required" && project.manager === "pip") {
-    const installed = command(python, ["-c", "import importlib.util; print(importlib.util.find_spec('pytest') is not None)"], {
-      cwd: dir, capture: true,
-    }).trim();
-    if (installed === "False") command(python, ["-m", "pip", "install", "pytest==" + versions.pytest], {cwd: dir});
+    const installed = (await command(python, ["-I", "-c", "import importlib.util; print(importlib.util.find_spec('pytest') is not None)"], {
+      cwd: work, capture: true,
+    })).trim();
+    if (installed === "False") {
+      if (project.lock || existsSync(join(dir, "requirements-dev.txt"))) {
+        throw new Error("Include pytest in the locked project test requirements");
+      }
+      const testLock = fileURLToPath(new URL("./python-test-tools.lock", import.meta.url));
+      await command(python, ["-I", "-m", "pip", "install", "--require-hashes", "--only-binary=:all:",
+        "-r", testLock], {cwd: work});
+    }
   }
-  if (project.manager === "pip") command(python, ["-I", "-m", "pip", "check"], {cwd: work});
-  const paths = JSON.parse(command(python, ["-I", "-c",
+  if (project.manager === "pip") await command(python, ["-I", "-m", "pip", "check"], {cwd: work});
+  const paths = JSON.parse(await command(python, ["-I", "-c",
     "import json,sysconfig; print(json.dumps([sysconfig.get_path(key) for key in ('purelib','platlib')]))"],
   {cwd: work, capture: true}));
-  command(tool("pip-audit"), ["--strict", ...[...new Set(paths)].flatMap(site => ["--path", site])], {cwd: work});
-  command(tool("ruff"), ["check", "."], {cwd: dir});
-  command(tool("bandit"), ["-q", "-r", ".", "--exclude", "./node_modules,./.venv", "--severity-level", "medium"], {cwd: dir});
-  command(python, ["-m", "compileall", "-q", "."], {cwd: dir});
+  await command(tool("pip-audit"), ["--strict", ...[...new Set(paths)].flatMap(site => ["--path", site])], {cwd: work});
+  await command(tool("ruff"), ["check", "."], {cwd: dir});
+  await command(tool("bandit"), ["-q", "-r", ".", "--exclude", "./node_modules,./.venv", "--severity-level", "medium"], {cwd: dir});
+  await command(python, ["-m", "compileall", "-q", "."], {cwd: dir});
   if (project.mode !== "required") return;
   const locations = [project.dir, ...project.members];
   for (const [index, location] of locations.entries()) {
     const cwd = resolve(process.cwd(), location);
     if (index === 0 && locations.length > 1 && !existsSync(join(cwd, "tests"))) continue;
     const report = join(work, "pytest-" + index + ".xml");
-    command(python, ["-m", "pytest", "-q", "--junitxml", report], {cwd, env: environment});
+    await command(python, ["-m", "pytest", "-q", "--junitxml", report], {cwd, env: environment});
     verifyEvidence(fromJUnit([readFileSync(report, "utf8")]), project.allowSkipped);
   }
 }
@@ -329,7 +328,7 @@ async function osv(project, work, dir, manifests) {
   const bin = await executable("osv-scanner", work);
   const config = join(work, "osv-scanner.toml");
   writeFileSync(config, "# Engineering CI defaults\n", {mode: 0o600});
-  const {stdout, status} = command(bin, ["scan", "source", "--config=" + config, "--format=json",
+  const {stdout, status} = await command(bin, ["scan", "source", "--config=" + config, "--format=json",
     ...manifests.map(file => "--lockfile=" + file)], {cwd: dir, capture: true, accept: [1], result: true});
   const affected = validateOsvReport(stdout, status);
   if (affected.length) {
@@ -382,7 +381,7 @@ async function verifier(project, root, work, environment) {
         "    p.dependencyLocking.lockMode = org.gradle.api.artifacts.dsl.LockMode.STRICT\n" +
         "  }\n}\n");
       const started = Date.now() - 1000;
-      command("bash", ["./gradlew", "--no-daemon", "--console=plain", "--init-script", init, "clean", "build",
+      await command("bash", ["./gradlew", "--no-daemon", "--console=plain", "--init-script", init, "clean", "build",
         ...(project.mode === "none" ? ["-x", "test"] : [])], {cwd, env: environment, timeout: 1_200_000});
       if (project.mode === "required") jvmEvidence(project, root, started, "gradle");
       break;
@@ -391,43 +390,43 @@ async function verifier(project, root, work, environment) {
       if (!existsSync(join(cwd, "mvnw"))) throw new Error("A checked-in Maven wrapper is required");
       await osv(project, work, cwd, project.manifests);
       const started = Date.now() - 1000;
-      command("bash", ["./mvnw", "--batch-mode", "clean", "verify",
+      await command("bash", ["./mvnw", "--batch-mode", "clean", "verify",
         ...(project.mode === "none" ? ["-DskipTests", "-DskipITs"] : [])], {cwd, env: environment, timeout: 1_200_000});
       if (project.mode === "required") jvmEvidence(project, root, started, "maven");
       break;
     }
     case "go": {
       const verify = (args, opts = {}) => command("go", args, {...opts, cwd, env: {...opts.env, GOFLAGS: "-mod=readonly", GOTOOLCHAIN: "local", GOWORK: project.workspace ? resolve(root, project.workspace) : "off"}});
-      verify(["run", "golang.org/x/vuln/cmd/govulncheck@v" + versions.goVuln, "./..."]);
-      verify(["vet", "./..."], {env: environment});
-      if (project.mode === "required") verifyEvidence(fromGo(verify(["test", "-count=1", "-json", "./..."], {capture: true, showOutputOnFailure: true, env: environment})), project.allowSkipped);
-      verify(["build", "./..."], {env: environment});
+      await verify(["run", "golang.org/x/vuln/cmd/govulncheck@v" + versions.goVuln, "./..."]);
+      await verify(["vet", "./..."], {env: environment});
+      if (project.mode === "required") verifyEvidence(fromGo(await verify(["test", "-count=1", "-json", "./..."], {capture: true, showOutputOnFailure: true, env: environment})), project.allowSkipped);
+      await verify(["build", "./..."], {env: environment});
       break;
     }
     case "rust": {
       const rust = "+" + project.version;
       await osv(project, work, cwd, ["Cargo.lock"]);
       const components = [...new Set(["rustfmt", "clippy", ...project.components])];
-      command("rustup", ["toolchain", "install", project.version, "--profile", "minimal", "--component", components.join(","),
+      await command("rustup", ["toolchain", "install", project.version, "--profile", "minimal", "--component", components.join(","),
         ...(project.targets.length ? ["--target", project.targets.join(",")] : [])], {cwd});
-      command("cargo", [rust, "fmt", "--all", "--", "--check"], {cwd});
-      command("cargo", [rust, "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"], {cwd, env: environment});
-      if (project.mode === "required") verifyEvidence(fromRust(command("cargo", [rust, "test", "--workspace", "--locked"], {
+      await command("cargo", [rust, "fmt", "--all", "--", "--check"], {cwd});
+      await command("cargo", [rust, "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"], {cwd, env: environment});
+      if (project.mode === "required") verifyEvidence(fromRust(await command("cargo", [rust, "test", "--workspace", "--locked"], {
         cwd, capture: true, showOutputOnFailure: true, env: environment,
       })), project.allowSkipped);
       break;
     }
     case "docker": {
       const tag = "local/engineering-" + project.id + ":verification";
-      command("docker", ["build", "--pull", "--tag", tag, "."], {cwd});
+      await command("docker", ["build", "--pull", "--tag", tag, "."], {cwd});
       const trivy = await executable("trivy", work);
       const levels = project.severity === "critical" ? "CRITICAL,UNKNOWN" :
         project.severity === "moderate" ? "MEDIUM,HIGH,CRITICAL,UNKNOWN" : "HIGH,CRITICAL,UNKNOWN";
       try {
-        command(trivy, ["image", "--config", "", "--scanners", "vuln,secret", "--ignorefile", "/dev/null",
+        await command(trivy, ["image", "--config", "", "--scanners", "vuln,secret", "--ignorefile", "/dev/null",
           "--secret-config", "", "--severity", levels, "--exit-code", "1", "--exit-on-eol", "1", tag], {cwd: work});
       } finally {
-        command("docker", ["image", "rm", tag], {cwd: work, timeout: 12_000, accept: [1]});
+        await command("docker", ["image", "rm", tag], {cwd: work, timeout: 12_000, accept: [1]});
       }
       break;
     }
@@ -436,6 +435,7 @@ async function verifier(project, root, work, environment) {
 }
 
 export async function verifyProject(project) {
+  validateProject(project);
   const tmp = mkdtempSync(join(tmpdir(), "engineering-verify-"));
   try {
     if (project.mode === "none") console.log("Tests explicitly exempted: " + project.reason.replace(/[\r\n]+/g, " "));
