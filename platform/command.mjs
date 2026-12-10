@@ -1,12 +1,18 @@
-
 import { spawnSync } from "node:child_process";
 
+const runnerVariables = new Set([
+  "PATH", "HOME", "USER", "LOGNAME", "TMP", "TEMP", "TMPDIR", "LANG", "LC_ALL", "TZ", "TERM",
+  "SYSTEMROOT", "WINDIR", "USERPROFILE", "PATHEXT", "COMSPEC", "APPDATA", "LOCALAPPDATA",
+  "JAVA_HOME", "GOROOT", "VIRTUAL_ENV", "GITHUB_SHA", "GITHUB_REF", "GITHUB_REPOSITORY", "CI",
+]);
+
 export function projectEnvironment(overrides = {}) {
-  const env = { ...process.env, ...overrides };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => runnerVariables.has(key.toUpperCase())));
+  const merged = {...env, ...overrides};
   for (const key of ["GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GH_TOKEN", "GITHUB_TOKEN", "CI_PUBLIC_ENV_JSON"]) {
-    delete env[key];
+    delete merged[key];
   }
-  return env;
+  return merged;
 }
 
 export function command(program, args, options = {}) {
@@ -17,12 +23,14 @@ export function command(program, args, options = {}) {
     input: options.input,
     stdio: [options.input === undefined ? "ignore" : "pipe", options.capture ? "pipe" : "inherit", "inherit"],
     timeout: options.timeout ?? 300_000,
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: 32 * 1024 * 1024,
     shell: false,
   });
-  if (result.error) throw new Error(program + " could not finish: " + (result.error.code ?? "runner error"));
-  if (result.status === null || ![0, ...(options.accept ?? [])].includes(result.status)) {
-    throw new Error(program + " exited with status " + (result.status ?? result.signal));
+  if (result.error || result.status === null || ![0, ...(options.accept ?? [])].includes(result.status)) {
+    if (options.showOutputOnFailure && result.stdout) process.stderr.write(result.stdout.slice(-16_384) + "\n");
+    const status = result.error?.code ?? result.status ?? result.signal;
+    throw new Error(program + " failed (" + status + ") in " + (options.cwd ?? process.cwd()), {cause: result.error});
   }
+  if (options.result) return {status: result.status, stdout: result.stdout};
   return options.capture ? result.stdout : "";
 }

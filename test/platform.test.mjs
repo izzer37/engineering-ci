@@ -7,6 +7,7 @@ import { publicEnvironment } from "../platform/environment.mjs";
 import { projectEnvironment } from "../platform/command.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "../platform/reports.mjs";
 import { scanRange } from "../platform/secrets.mjs";
+import { testKind, validateOsvReport } from "../platform/verify.mjs";
 
 function plan(tree, options) {
   const files = Object.keys(tree);
@@ -37,7 +38,7 @@ test("ordinary content does not fabricate a testing job", () => {
 });
 
 test("another project's checks do not cover an independent unconfigured source file", () => {
-  const tree = {"app/package.json": "{}", "app/package-lock.json": "{}", "app/index.js": "",
+  const tree = {"app/package.json": '{"scripts":{"test":"node --test"}}', "app/package-lock.json": "{}", "app/index.js": "",
     "service/main.py": "print('service')"};
   assert.throws(() => plan(tree), /no supported project: service\/main.py/);
   assert.equal(plan({...tree, "service/pyproject.toml": "[tool.ruff]"}).jobs.length, 2);
@@ -95,7 +96,7 @@ test("detects JVM toolchain versions and refuses unchecked build wrappers", () =
     "gradle.lockfile": "empty=compileClasspath",
   }).jobs;
   assert.equal(gradle.length, 1);
-  assert.deepEqual(gradle[0].lockFiles, ["app/gradle.lockfile", "gradle.lockfile"]);
+  assert.deepEqual(gradle[0].lockFiles, ["gradle.lockfile", "app/gradle.lockfile"]);
   assert.equal(gradle[0].version, "25");
   assert.equal(plan({
     "gradlew": "shim", "settings.gradle": "",
@@ -122,28 +123,35 @@ test("a Maven reactor includes transitive module manifests in its audit", () => 
     "core/child/pom.xml": "<project/>",
   });
   assert.equal(project.jobs.length, 1);
-  assert.deepEqual(project.jobs[0].lockFiles, ["pom.xml", "core/pom.xml", "core/child/pom.xml"]);
+  assert.deepEqual(project.jobs[0].manifests, ["pom.xml", "core/pom.xml", "core/child/pom.xml"]);
 });
 
 test("gate fails if a required matrix, scan or plan was not successful", () => {
-  const good = {plan: "success", secrets: "success", verify: "success", count: "2", kind: "projects"};
+  const matrix = JSON.stringify({include: [{id: "node-0123456789"}, {id: "go-9876543210"}]});
+  const good = {plan: "success", secrets: "success", verify: "success", count: "2", kind: "projects", matrix};
   assert.equal(gate(good), "2 project jobs passed");
   assert.throws(() => gate({...good, verify: "skipped"}));
   assert.throws(() => gate({...good, secrets: "cancelled"}));
   assert.throws(() => gate({...good, plan: "failure"}));
   assert.throws(() => gate({...good, count: "0"}));
   assert.throws(() => gate({...good, count: ""}));
-  assert.doesNotThrow(() => gate({...good, verify: "skipped", count: "0", kind: "content"}));
+  assert.throws(() => gate({...good, count: "24"}), /inconsistent/);
+  assert.throws(() => gate({...good, count: "25"}), /matrix result/);
+  assert.doesNotThrow(() => gate({...good, verify: "skipped", count: "0", kind: "content",
+    matrix: JSON.stringify({include: [{id: "content"}]})}));
 });
 
 test("test reports fail on no tests, unexpected skips and malformed counts", () => {
-  assert.throws(() => verifyEvidence(fromTap("# tests 0\n# fail 0\n# skipped 0")), /No tests/);
-  assert.throws(() => verifyEvidence(fromTap("# tests 3\n# fail 0\n# skipped 2")), /Unexpected/);
+  const tap = "TAP version 13\nok 1 - example\n1..1\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# cancelled 0\n# todo 0\n";
+  assert.doesNotThrow(() => verifyEvidence(fromTap(tap)));
+  assert.throws(() => verifyEvidence(fromTap(tap.replace("# cancelled 0\n", ""))), /Invalid Node TAP/);
+  assert.throws(() => verifyEvidence(fromTap(tap.replace("# pass 1", "# pass 0").replace("# skipped 0", "# skipped 1"))), /No tests/);
   assert.throws(() => verifyEvidence(fromJsJson('{"numTotalTests":3,"numFailedTests":0}')), /Invalid/);
   assert.throws(() => verifyEvidence(fromJUnit([])), /No tests/);
   assert.throws(() => fromJUnit(['<!DOCTYPE junit>']), /declarations/);
-  assert.doesNotThrow(() => verifyEvidence(fromJUnit(['<testsuite tests="2" skipped="1" failures="0" errors="0">']), 1));
-  assert.throws(() => verifyEvidence(fromGo('{"Test":"TestExample","Action":"skip"}')), /No tests/);
+  const skipped = "<testsuites><testsuite tests='2' skipped='1'><testcase name='x'/><testcase name='y'><skipped/></testcase></testsuite></testsuites>";
+  assert.doesNotThrow(() => verifyEvidence(fromJUnit([skipped]), 1));
+  assert.throws(() => verifyEvidence(fromGo('{"Test":"TestExample","Action":"run"}\n{"Test":"TestExample","Action":"skip"}')), /No tests/);
   assert.throws(() => verifyEvidence(fromRust("test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out")), /Unexpected/);
 });
 
@@ -154,4 +162,105 @@ test("secrets scanner uses all history when there is no push base and refuses in
   assert.equal(scanRange("pull_request", base, head, () => base + "\n"), base + ".." + head);
   assert.throws(() => scanRange("pull_request", "", head, () => ""), /base is missing/);
   assert.throws(() => scanRange("pull_request", base, head, () => ""), /complete/);
+});
+
+test("charges each Node package for tests in its own source tree", () => {
+  const tree = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "package-lock.json": "{}",
+    "src/app.js": "export const app = 1;",
+    "packages/lib/package.json": '{"scripts":{"test":"node --test"}}',
+    "packages/lib/lib.test.js": "",
+  };
+  assert.throws(() => plan(tree), /no test script: \.$/);
+  const nested = {
+    ...tree,
+    "package.json": '{"workspaces":["packages/*"],"scripts":{"test":"node --test"}}',
+    "packages/sub/package.json": '{"workspaces":["modules/*"]}',
+    "packages/sub/package-lock.json": "{}",
+    "packages/sub/modules/lib/package.json": '{"scripts":{"test":"node --test"}}',
+    "packages/sub/modules/lib/lib.test.js": "",
+  };
+  const result = plan(nested);
+  assert.deepEqual(result.jobs.map(({dir, workspaces}) => [dir, workspaces]), [
+    [".", ["packages/lib"]], ["packages/sub", ["packages/sub/modules/lib"]],
+  ]);
+});
+
+test("reads pnpm workspace YAML and Go directives with comments", () => {
+  const result = plan({
+    "package.json": '{"packageManager":"pnpm@10.21.0"}',
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'",
+    "pnpm-workspace.yaml": "packages: ['./packages/*']",
+    "packages/lib/package.json": '{"scripts":{"test":"node --test"}}',
+    "packages/lib/lib.test.js": "",
+    "build/go/go.mod": "module example.test/build\ngo 1.27.5 // compiler version\n",
+  });
+  assert.deepEqual(result.jobs.map(({dir, version}) => [dir, version]), [
+    [".", "24.23.0"], ["build/go", "1.27.5"],
+  ]);
+  assert.deepEqual(result.jobs[0].workspaces, ["packages/lib"]);
+});
+
+test("represents standalone Rust and Gradle projects inside a monorepo", () => {
+  const result = plan({
+    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/tool"]',
+    "Cargo.lock": "version = 4",
+    "crates/lib/Cargo.toml": '[package]\nname = "lib"',
+    "crates/tool/Cargo.toml": '[package]\nname = "tool"',
+    "crates/tool/Cargo.lock": "version = 4",
+    "jvm/gradlew": "",
+    "jvm/settings.gradle": "include ':app'",
+    "jvm/app/build.gradle": "",
+    "jvm/tools/gradlew": "",
+    "jvm/tools/build.gradle": "",
+  });
+  assert.deepEqual(result.jobs.map(({dir, members}) => [dir, members]), [
+    [".", [".", "crates/lib"]], ["crates/tool", ["crates/tool"]],
+    ["jvm", ["jvm", "jvm/app"]], ["jvm/tools", ["jvm/tools"]],
+  ]);
+});
+
+test("uv members share one locked project and Maven validates module references", () => {
+  const result = plan({
+    "pyproject.toml": '[tool.uv.workspace]\nmembers = ["packages/*"]',
+    "uv.lock": "version = 1",
+    "packages/lib/pyproject.toml": '[project]\nname = "lib"',
+    "packages/lib/lib.py": "",
+  });
+  assert.deepEqual(result.jobs.map(({dir, manager, members}) => [dir, manager, members]), [
+    [".", "uv", ["packages/lib"]],
+  ]);
+  assert.throws(() => plan({"pom.xml": "<project><modules><module>missing</module></modules></project>"}), /Maven module/);
+  assert.throws(() => plan({"pom.xml": "<project><modules><module>.</module></modules></project>"}), /Maven module/);
+});
+
+test("validates effective test policy, public environment and Docker settings", () => {
+  for (const policy of ["", '{"projects":null}', '{"tests":{"reason":4}}',
+    JSON.stringify({tests: {reason: "x".repeat(513)}})]) {
+    assert.throws(() => plan({"README.md": "", ".engineering-ci.json": policy}));
+  }
+  assert.throws(() => plan({"go.mod": "go 1.27.5", ".engineering-ci.json":
+    '{"projects":{".":{"integration":"postgres"}}}'}), /requires a Node project/);
+  assert.throws(() => plan({"Dockerfile": "FROM scratch", ".engineering-ci.json":
+    '{"projects":{".":{"tests":{"mode":"required"}}}}'}), /does not define a test runner/);
+  assert.throws(() => publicEnvironment('{"APP_MODE":"development","APP_MODE":"test"}'), /unique names/);
+  assert.throws(() => publicEnvironment('{"COREPACK_ENABLE_PROJECT_SPEC":"0"}'), /reserved/);
+  assert.throws(() => plan({"migration.sql": "select 1;"}), /no supported project/);
+});
+
+test("uses well-formed test evidence and distinguishes measured Rust benchmarks", () => {
+  const nested = "<testsuite tests='1'><testsuite tests='1'><testcase name='ok'/></testsuite></testsuite>";
+  assert.deepEqual(fromJUnit([nested]), {tests: 1, skips: 0, failures: 0});
+  assert.throws(() => fromJUnit(["<testsuite tests='2'><testcase name='ok'/></testsuite>"]), /inconsistent/);
+  assert.throws(() => fromJsJson('{"numTotalTests":2,"numPendingTests":0,"numTodoTests":true,"numFailedTests":0}'));
+  assert.throws(() => verifyEvidence(fromRust("test result: ok. 0 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out")), /No tests/);
+  assert.equal(testKind("cross-env APP_MODE=test vitest run --watch=false"), "vitest");
+  assert.throws(() => testKind("vitest --watch"), /skip discovery/);
+});
+
+test("rejects incomplete OSV results and distinguishes a failure report", () => {
+  assert.deepEqual(validateOsvReport('{"results":[]}', 0), []);
+  assert.throws(() => validateOsvReport('{"results":[]}', 1), /failed without/);
+  assert.throws(() => validateOsvReport('{"results":[{"source":{"path":"Cargo.lock"}}]}', 0), /incomplete/);
 });

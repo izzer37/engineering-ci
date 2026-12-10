@@ -1,6 +1,18 @@
 
 # Changelog
 
+## Unreleased
+
+- Validate workspace membership and test evidence, including individual Node
+  packages, Rust workspace members, Go workspace modules and nested JUnit suites.
+- Parse workspace manifests using lockfile-pinned XML, YAML and TOML parsers.
+- Run the credential scan before executing project jobs and use trusted scanner
+  configuration for dependency and container checks.
+- Check matrix consistency, avoid a hard dependency on JVM artifact uploads
+  producing JAR files, and verify releases against the actual default branch.
+
+The stricter verification defaults are intended for the next major release.
+
 ## [2.1.0] — 2026-12-09
 
 - Support validated public environment variables from a caller input or from

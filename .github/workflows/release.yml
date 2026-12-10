@@ -26,14 +26,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Expected a stable SemVer tag"; exit 1; }
           sha=$(git rev-list -1 "$TAG")
           git merge-base --is-ancestor "$sha" "origin/$DEFAULT_BRANCH"
-          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs" \
-            -f head_sha="$sha" -f event=push --jq \
-            '.workflow_runs | sort_by(.run_number) | last | select(.status=="completed" and .conclusion=="success") | .id')
-          [[ "$run" =~ ^[0-9]+$ ]]
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          run=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs" \
+            -f head_sha="$sha" -f branch="$DEFAULT_BRANCH" -f event=push -F per_page=100 --jq \
+            '[.[].workflow_runs[]] | max_by(.run_number) | select(.status=="completed" and .conclusion=="success") | .id')
+          [[ "$run" =~ ^[0-9]+$ ]] || { echo "The latest default-branch verification did not pass for $sha"; exit 1; }
+          remote=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | sort -k2 | tail -n1 | cut -f1)
+          [[ "$remote" == "$sha" ]] || { echo "The remote tag changed during verification"; exit 1; }
+          if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease); then
+            jq -e '.isDraft == false and .isPrerelease == false' <<< "$existing" >/dev/null || {
+              echo "A draft or prerelease already exists for $TAG"; exit 1;
+            }
             exit 0
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Engineering CI $TAG"

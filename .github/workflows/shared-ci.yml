@@ -26,7 +26,7 @@ on:
         default: ''
     outputs:
       projects:
-        description: Number of verified project jobs
+        description: Number of planned project jobs
         value: ${{ jobs.plan.outputs.count }}
 
 permissions:
@@ -58,6 +58,7 @@ jobs:
           CI_NODE: ${{ inputs.node }}
           CI_PYTHON: ${{ inputs.python }}
           CI_JAVA: ${{ inputs.java }}
+          CI_PUBLIC_ENV_JSON: ${{ inputs.environment || vars.ENGINEERING_CI_ENV }}
 
   secrets:
     name: Scan commits and source tree for credentials
@@ -81,7 +82,7 @@ jobs:
 
   verify:
     name: Verify ${{ matrix.id }}
-    needs: plan
+    needs: [plan, secrets]
     if: needs.plan.outputs.kind == 'projects' && needs.plan.outputs.count != '0'
     strategy:
       fail-fast: false
@@ -102,7 +103,7 @@ jobs:
         shell: bash
         run: printf 'node=%s\n' "$(command -v node)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        if: matrix.stack == 'node'
+        if: matrix.stack == 'node' && matrix.version != '24.23.0'
         with:
           node-version: ${{ matrix.version }}
           package-manager-cache: false
@@ -128,7 +129,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/.npm/_cacache
-          key: engineering-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ matrix.version }}-${{ hashFiles(matrix.lock) }}
+          key: engineering-v3-${{ runner.os }}-${{ runner.arch }}-node-${{ matrix.version }}-npm-${{ matrix.managerVersion }}-${{ hashFiles(matrix.lock, format('{0}/.npmrc', matrix.dir), '.npmrc') }}
       - uses: $/platform
         with:
           operation: verify
@@ -138,6 +139,7 @@ jobs:
           CI_PUBLIC_ENV_JSON: ${{ inputs.environment || vars.ENGINEERING_CI_ENV }}
       - name: Save downloads from trusted default branch pushes
         if: success() && matrix.cache && matrix.stack == 'node' && matrix.manager == 'npm' && steps.downloads.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/.npm/_cacache
@@ -148,9 +150,10 @@ jobs:
         with:
           name: ${{ matrix.id }}
           path: |
-            ${{ matrix.dir }}/**/build/libs/*.jar
-            ${{ matrix.dir }}/**/target/*.jar
-          if-no-files-found: error
+            ${{ matrix.dir }}/**/${{ matrix.stack == 'gradle' && 'build/libs' || 'target' }}/*.jar
+            ${{ matrix.dir }}/**/${{ matrix.stack == 'gradle' && 'build/libs' || 'target' }}/*.war
+            ${{ matrix.dir }}/**/${{ matrix.stack == 'gradle' && 'build/libs' || 'target' }}/*.ear
+          if-no-files-found: ignore
           retention-days: ${{ matrix.artifactDays }}
 
   gate:
@@ -173,3 +176,4 @@ jobs:
           CI_VERIFY_RESULT: ${{ needs.verify.result }}
           CI_COUNT: ${{ needs.plan.outputs.count }}
           CI_KIND: ${{ needs.plan.outputs.kind }}
+          CI_MATRIX: ${{ needs.plan.outputs.matrix }}

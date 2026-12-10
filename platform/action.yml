@@ -28,6 +28,9 @@ runs:
         PLATFORM: ${{ github.action_path }}
         PLATFORM_NODE: ${{ inputs.runtime }}
       run: |
+        if [[ "$OPERATION" == plan || "$OPERATION" == verify ]]; then
+          (cd "$PLATFORM" && npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org)
+        fi
         case "$OPERATION" in
           plan) "$PLATFORM_NODE" "$PLATFORM/plan.mjs";;
           secret-scan|verify|gate) "$PLATFORM_NODE" "$PLATFORM/entry.mjs" "$OPERATION";;

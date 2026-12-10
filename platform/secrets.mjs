@@ -1,40 +1,59 @@
-
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { command } from "./command.mjs";
 import { executable } from "./download.mjs";
 
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
 export function scanRange(event, base, head, git) {
-  const full = /^[a-f0-9]{40}$/;
-  if (!full.test(head)) throw new Error("Secrets scan is missing the verified commit");
-  if (!base || /^0{40}$/.test(base)) {
+  if (!objectId.test(head)) throw new Error("Secrets scan is missing the verified commit");
+  if (!base || /^0{40}$|^0{64}$/.test(base)) {
     if (event === "pull_request") throw new Error("PR base is missing");
     return head;
   }
-  if (!full.test(base)) throw new Error("Invalid base commit");
-  const origin = git(["merge-base", base, head]).trim();
-  if (!full.test(origin)) throw new Error("Unable to establish a complete secrets scan range");
-  return origin === head ? head : origin + ".." + head;
+  if (!objectId.test(base) || base.length !== head.length) throw new Error("Invalid base commit");
+  let origin;
+  try {
+    origin = git(["merge-base", base, head]).trim();
+  } catch (error) {
+    throw new Error("Unable to establish a complete secrets scan range", {cause: error});
+  }
+  if (!objectId.test(origin) || origin.length !== head.length) throw new Error("Unable to establish a complete secrets scan range");
+  return origin === head ? null : origin + ".." + head;
 }
 
 export async function scanSecrets() {
+  const git = args => command("git", args, {capture: true});
+  const checkout = git(["rev-parse", "HEAD"]).trim();
+  const head = process.env.CI_HEAD || checkout;
+  const event = process.env.GITHUB_EVENT_NAME;
+  const range = scanRange(event, process.env.CI_BASE, head, git);
+  if (head !== checkout) {
+    if (event !== "pull_request") throw new Error("Secrets scan HEAD differs from checkout");
+    git(["merge-base", "--is-ancestor", head, checkout]);
+  }
+  if (git(["write-tree"]).trim() !== git(["rev-parse", "HEAD^{tree}"]).trim()) {
+    throw new Error("Secrets scan requires an index matching the checkout");
+  }
+
   const work = mkdtempSync(join(tmpdir(), "engineering-gitleaks-"));
   try {
     const binary = await executable("gitleaks", work);
     const config = join(work, "gitleaks.toml");
     writeFileSync(config, "[extend]\nuseDefault = true\n", {mode: 0o600});
-    const git = args => command("git", args, {capture: true});
-    const head = process.env.CI_HEAD || git(["rev-parse", "HEAD"]).trim();
-    const range = scanRange(process.env.GITHUB_EVENT_NAME, process.env.CI_BASE, head, git);
     const options = ["--redact=100", "--config", config, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow"];
-    command(binary, ["git", ...options, "--log-opts=" + range, process.cwd()]);
-    // Scan the resulting tree as well. Old secrets retained by the current branch still count.
+    if (range) command(binary, ["git", ...options, "--log-opts=--diff-merges=first-parent " + range, process.cwd()],
+      {timeout: 420_000});
     const tree = join(work, "tree");
-    command("mkdir", ["-p", tree]);
-    command("git", ["checkout-index", "--all", "--prefix=" + tree + "/"]);
+    mkdirSync(tree);
+    git(["checkout-index", "--all", "--prefix=" + tree + "/"]);
     command(binary, ["dir", ...options, tree]);
   } finally {
-    rmSync(work, {recursive: true, force: true});
+    try {
+      rmSync(work, {recursive: true, force: true});
+    } catch {
+      console.warn("Unable to remove the temporary secret scan directory");
+    }
   }
 }
