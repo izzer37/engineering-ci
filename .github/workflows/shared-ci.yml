@@ -32,6 +32,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PLATFORM_NODE_VERSION: '24.23.0'
+
 jobs:
   plan:
     name: Plan project checks
@@ -47,7 +50,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '24.23.0'
+          node-version: ${{ env.PLATFORM_NODE_VERSION }}
           package-manager-cache: false
       - uses: $/platform
         id: plan
@@ -71,7 +74,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '24.23.0'
+          node-version: ${{ env.PLATFORM_NODE_VERSION }}
           package-manager-cache: false
       - uses: $/platform
         with:
@@ -96,14 +99,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '24.23.0'
+          node-version: ${{ env.PLATFORM_NODE_VERSION }}
           package-manager-cache: false
       - name: Record the platform runtime
         id: runtime
         shell: bash
         run: printf 'node=%s\n' "$(command -v node)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        if: matrix.stack == 'node' && matrix.version != '24.23.0'
+        if: matrix.stack == 'node' && matrix.version != env.PLATFORM_NODE_VERSION
         with:
           node-version: ${{ matrix.version }}
           package-manager-cache: false
@@ -165,7 +168,7 @@ jobs:
     steps:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '24.23.0'
+          node-version: ${{ env.PLATFORM_NODE_VERSION }}
           package-manager-cache: false
       - uses: $/platform
         with:

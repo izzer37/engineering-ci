@@ -2,6 +2,12 @@ version = 1
 revision = 3
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "engineering-uv-fixture",
+    "engineering-uv-math-fixture",
+]
+
 [[package]]
 name = "colorama"
 version = "0.4.6"
@@ -25,6 +31,11 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = "==9.0.3" }]
+
+[[package]]
+name = "engineering-uv-math-fixture"
+version = "1.0.0"
+source = { virtual = "packages/math" }
 
 [[package]]
 name = "iniconfig"

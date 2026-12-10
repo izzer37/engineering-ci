@@ -56,11 +56,11 @@ profile uses its own connection strings.
 | Stack | Discovery and checks |
 | --- | --- |
 | Node.js / TypeScript | npm, pnpm and Yarn lock files. Supports package workspaces. Uses frozen installs, the native dependency audit, declared lint and build scripts, and Node TAP, Vitest or Jest reports. pnpm and Yarn need a pinned `packageManager` value. |
-| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. Python 3.10 or later. uv project groups must include the test runner. |
-| Java / Kotlin / Fabric | Gradle wrapper validation, locked Gradle dependencies, build and JUnit evidence. Maven uses its checked-in wrapper and Surefire or Failsafe reports. OSV checks JVM dependency manifests. |
+| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. Python 3.10 or later. Locked Python projects must include pytest in their test dependencies. |
+| Java / Kotlin / Fabric | Gradle wrapper validation, locked Gradle dependencies, build and JUnit evidence. Maven uses its checked-in wrapper and Surefire or Failsafe reports. Both JVM wrappers require checksum-pinned HTTPS distributions. OSV checks JVM dependency manifests. |
 | Go | Version from `go.mod` or its toolchain line, plus vet, build, native test reports and govulncheck. |
 | Rust | Cargo workspace, checked-in lock file, pinned toolchain, format, clippy and test results. OSV scans the Cargo lock. |
-| Containers | Build the Dockerfile then scan the built image with Trivy. |
+| Containers | Build the Dockerfile then scan the built image for vulnerabilities and credentials with Trivy. |
 | Content | Credential scan when there are no supported project manifests or recognized source code. |
 
 Source files without a recognized project produce a planning error. A Git submodule

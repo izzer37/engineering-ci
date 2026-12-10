@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+properties=.mvn/wrapper/maven-wrapper.properties
+url=$(sed -n 's/^distributionUrl=//p' "$properties")
+checksum=$(sed -n 's/^distributionSha256Sum=//p' "$properties")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 curl --fail --silent --show-error --location --retry 3 --max-time 60 \
-    https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz \
-    --output "$work/maven.tar.gz"
-printf '%s  %s\n' bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978 \
-    "$work/maven.tar.gz" | sha512sum -c
+    "$url" --output "$work/maven.tar.gz"
+printf '%s  %s\n' "$checksum" "$work/maven.tar.gz" | sha256sum -c
 tar -C "$work" -xzf "$work/maven.tar.gz"
 "$work/apache-maven-3.9.11/bin/mvn" "$@"

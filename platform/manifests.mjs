@@ -100,6 +100,29 @@ export function goWorkspaceMembers(source) {
   return paths;
 }
 
+export function wrapperProperties(source) {
+  const properties = new Map();
+  for (const row of source.split(/\r?\n/)) {
+    const match = row.match(/^\s*(distributionUrl|distributionSha256Sum|wrapperUrl|wrapperSha256Sum)\s*[=:]\s*(\S+)\s*$/);
+    if (!match) continue;
+    if (properties.has(match[1])) throw new Error("Duplicate wrapper property: " + match[1]);
+    properties.set(match[1], match[2].replace(/\\:/g, ":"));
+  }
+  function validUrl(value) {
+    const url = typeof value === "string" ? URL.parse(value) : null;
+    return url?.protocol === "https:" && !url.username && !url.password;
+  }
+  const sha = /^[0-9a-f]{64}$/i;
+  if (!validUrl(properties.get("distributionUrl")) || !sha.test(properties.get("distributionSha256Sum"))) {
+    throw new Error("Build wrapper requires an HTTPS distribution URL and SHA-256");
+  }
+  if (properties.has("wrapperUrl") &&
+      (!validUrl(properties.get("wrapperUrl")) || !sha.test(properties.get("wrapperSha256Sum")))) {
+    throw new Error("Downloaded wrapper binaries require an HTTPS URL and SHA-256");
+  }
+  return properties;
+}
+
 export function goVersion(source) {
   const version = /^go[ \t]+([\d.]+)(?:[ \t]*\/\/[^\r\n]*)?[ \t]*\r?$/m;
   const toolchain = /^toolchain[ \t]+go([\d.]+)(?:[ \t]*\/\/[^\r\n]*)?[ \t]*\r?$/m;

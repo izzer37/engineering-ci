@@ -1,7 +1,7 @@
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { command, projectEnvironment, stopProcessGroup } from "./command.mjs";
@@ -9,7 +9,8 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { executable } from "./download.mjs";
 import { defaults, validateProject } from "./model.mjs";
-import { parsedToml } from "./manifests.mjs";
+import { parsedToml, wrapperProperties } from "./manifests.mjs";
+import { parse as parseYaml } from "yaml";
 import { publicEnvironment } from "./environment.mjs";
 import { fromGo, fromJsJson, fromJUnit, fromRust, fromTap, verifyEvidence } from "./reports.mjs";
 
@@ -149,9 +150,19 @@ async function verifyNode(project, root, work, environment) {
           throw new Error("Yarn dependency advisories exceed the configured severity");
         }
       } else {
+        for (let directory = dir;; directory = dirname(directory)) {
+          const file = join(directory, ".yarnrc.yml");
+          if (existsSync(file)) {
+            const config = parseYaml(readFileSync(file, "utf8"), {maxAliasCount: 16});
+            if (["npmAuditExcludePackages", "npmAuditIgnoreAdvisories"].some(key => config?.[key]?.length)) {
+              throw new Error("Project Yarn settings cannot suppress pipeline security findings");
+            }
+          }
+          if (directory === root || dirname(directory) === directory) break;
+        }
         await run(["install", install, "--mode=skip-build"]);
         await run(["npm", "audit", "--all", "--recursive", "--severity", severity], {
-          env: {YARN_NPM_AUDIT_EXCLUDE: "", YARN_NPM_AUDIT_IGNORE_ADVISORIES: ""},
+          env: {YARN_NPM_AUDIT_REGISTRY: "https://registry.npmjs.org"},
         });
       }
       await run(["install", install], {env: environment});
@@ -236,14 +247,30 @@ async function verifyNode(project, root, work, environment) {
   }
 }
 
-function pinnedRequirements(path) {
-  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+function pinnedRequirements(path, root, active = new Set()) {
+  const actual = realpathSync(path);
+  const rel = relative(root, actual);
+  if (isAbsolute(rel) || rel.startsWith("..") || active.has(actual) || active.size >= 16 || statSync(actual).size > 1_048_576) {
+    throw new Error("Unsupported requirements inclusion: " + basename(path));
+  }
+  active.add(actual);
+  const source = readFileSync(actual, "utf8").replace(/\\\r?\n[ \t]*/g, " ");
+  for (const line of source.split(/\r?\n/)) {
     const item = line.replace(/\s+#.*$/, "").trim();
-    if (item && !item.startsWith("#") && !/^[\w.-]+(?:\[[\w,.-]+\])?==[0-9][^ *<>=~!;]*(?:\s*;.*)?$/.test(item)) {
-      throw new Error("Requirements must pin each dependency or use uv.lock: " + basename(path));
+    if (!item || item.startsWith("#")) continue;
+    const include = item.match(/^(?:-r\s*|--requirement[=\s]+)([A-Za-z0-9_.\/-]+)$/);
+    if (include) {
+      pinnedRequirements(resolve(dirname(actual), include[1]), root, active);
+      continue;
+    }
+    const spec = item.replace(/\s+--hash=sha256:[a-f0-9]{64}\b/gi, "");
+    if (!/^[\w.-]+(?:\[[\w,.-]+\])?==[0-9][^ *<>=~!;]*(?:\s*;[^\r\n]+)?$/.test(spec)) {
+      throw new Error("Requirements must pin each dependency or use uv.lock: " + basename(actual));
     }
   }
+  active.delete(actual);
 }
+
 async function verifyPython(project, dir, work, environment) {
   const tools = join(work, "tool-env");
   const runtime = join(work, "runtime");
@@ -253,16 +280,31 @@ async function verifyPython(project, dir, work, environment) {
   await command(tool("python"), ["-I", "-m", "pip", "install", "--require-hashes", "--only-binary=:all:",
     "-r", toolsLock], {cwd: work});
   const python = join(runtime, "bin", "python");
+  let inspectedLock = false;
+  async function auditRequirements(files) {
+    await command(tool("pip-audit"), ["--strict", "--disable-pip", "--no-deps",
+      ...files.flatMap(file => ["-r", file])], {cwd: work});
+    inspectedLock = true;
+  }
   if (project.manager === "uv") {
     const interpreter = (await command("python", ["-I", "-c", "import sys; print(sys.executable)"], {cwd: work, capture: true})).trim();
+    const requirements = join(work, "uv-requirements.txt");
+    const members = project.members.length ? ["--all-packages"] : [];
+    await command(tool("uv"), ["export", "--locked", "--no-python-downloads", "--python", interpreter,
+      "--no-emit-workspace", "--no-hashes", "--output-file", requirements, ...members], {cwd: dir});
+    await auditRequirements([requirements]);
     await command(tool("uv"), ["sync", "--locked", "--no-python-downloads", "--python", interpreter,
-      ...(project.members.length ? ["--all-packages"] : [])], {cwd: dir, env: {...environment, UV_PROJECT_ENVIRONMENT: runtime}});
+      ...members], {cwd: dir, env: {...environment, UV_PROJECT_ENVIRONMENT: runtime}});
   } else {
     await command("python", ["-I", "-m", "venv", runtime], {cwd: work});
     await command(python, ["-m", "pip", "install", "--no-deps", "pip==" + versions.pip], {cwd: dir});
     const names = ["requirements.txt", "requirements-dev.txt"].filter(name => existsSync(join(dir, name)));
-    for (const name of names) pinnedRequirements(join(dir, name));
-    if (names.length) await command(python, ["-I", "-m", "pip", "install", "--no-deps", ...names.flatMap(name => ["-r", name])], {cwd: dir, env: environment});
+    for (const name of names) pinnedRequirements(join(dir, name), realpathSync(dir));
+    if (names.length) {
+      await auditRequirements(names.map(name => join(dir, name)));
+      await command(python, ["-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:",
+        ...names.flatMap(name => ["-r", name])], {cwd: dir, env: environment});
+    }
     const manifest = join(dir, "pyproject.toml");
     const metadata = existsSync(manifest) ? parsedToml(readFileSync(manifest, "utf8"), manifest) : {};
     if (existsSync(join(dir, "setup.py")) || metadata["build-system"] || metadata.project) {
@@ -288,7 +330,9 @@ async function verifyPython(project, dir, work, environment) {
   const paths = JSON.parse(await command(python, ["-I", "-c",
     "import json,sysconfig; print(json.dumps([sysconfig.get_path(key) for key in ('purelib','platlib')]))"],
   {cwd: work, capture: true}));
-  await command(tool("pip-audit"), ["--strict", ...[...new Set(paths)].flatMap(site => ["--path", site])], {cwd: work});
+  if (!inspectedLock) {
+    await command(tool("pip-audit"), ["--strict", ...[...new Set(paths)].flatMap(site => ["--path", site])], {cwd: work});
+  }
   await command(tool("ruff"), ["check", "."], {cwd: dir});
   await command(tool("bandit"), ["-q", "-r", ".", "--exclude", "./node_modules,./.venv", "--severity-level", "medium"], {cwd: dir});
   await command(python, ["-m", "compileall", "-q", "."], {cwd: dir});
@@ -298,7 +342,8 @@ async function verifyPython(project, dir, work, environment) {
     const cwd = resolve(process.cwd(), location);
     if (index === 0 && locations.length > 1 && !existsSync(join(cwd, "tests"))) continue;
     const report = join(work, "pytest-" + index + ".xml");
-    await command(python, ["-m", "pytest", "-q", "--junitxml", report], {cwd, env: environment});
+    const scope = index === 0 && locations.length > 1 ? ["tests"] : [];
+    await command(python, ["-m", "pytest", "-q", "--junitxml", report, ...scope], {cwd, env: environment});
     verifyEvidence(fromJUnit([readFileSync(report, "utf8")]), project.allowSkipped);
   }
 }
@@ -365,6 +410,7 @@ async function verifier(project, root, work, environment) {
     case "node": return verifyNode(project, root, work, environment);
     case "python": return verifyPython(project, cwd, work, environment);
     case "gradle": {
+      wrapperProperties(readFileSync(join(cwd, "gradle", "wrapper", "gradle-wrapper.properties"), "utf8"));
       const locked = new Set(project.lockFiles);
       for (const member of project.members) {
         const location = resolve(root, member);
@@ -380,7 +426,7 @@ async function verifier(project, root, work, environment) {
         "    p.dependencyLocking.lockAllConfigurations()\n" +
         "    p.dependencyLocking.lockMode = org.gradle.api.artifacts.dsl.LockMode.STRICT\n" +
         "  }\n}\n");
-      const started = Date.now() - 1000;
+      const started = Date.now();
       await command("bash", ["./gradlew", "--no-daemon", "--console=plain", "--init-script", init, "clean", "build",
         ...(project.mode === "none" ? ["-x", "test"] : [])], {cwd, env: environment, timeout: 1_200_000});
       if (project.mode === "required") jvmEvidence(project, root, started, "gradle");
@@ -388,8 +434,9 @@ async function verifier(project, root, work, environment) {
     }
     case "maven": {
       if (!existsSync(join(cwd, "mvnw"))) throw new Error("A checked-in Maven wrapper is required");
+      wrapperProperties(readFileSync(join(cwd, ".mvn", "wrapper", "maven-wrapper.properties"), "utf8"));
       await osv(project, work, cwd, project.manifests);
-      const started = Date.now() - 1000;
+      const started = Date.now();
       await command("bash", ["./mvnw", "--batch-mode", "clean", "verify",
         ...(project.mode === "none" ? ["-DskipTests", "-DskipITs"] : [])], {cwd, env: environment, timeout: 1_200_000});
       if (project.mode === "required") jvmEvidence(project, root, started, "maven");
@@ -423,8 +470,22 @@ async function verifier(project, root, work, environment) {
       const levels = project.severity === "critical" ? "CRITICAL,UNKNOWN" :
         project.severity === "moderate" ? "MEDIUM,HIGH,CRITICAL,UNKNOWN" : "HIGH,CRITICAL,UNKNOWN";
       try {
-        await command(trivy, ["image", "--config", "", "--scanners", "vuln,secret", "--ignorefile", "/dev/null",
-          "--secret-config", "", "--severity", levels, "--exit-code", "1", "--exit-on-eol", "1", tag], {cwd: work});
+        const {stdout, status} = await command(trivy, ["image", "--config", "", "--scanners", "vuln,secret",
+          "--ignorefile", "/dev/null", "--secret-config", "", "--format", "json", "--severity", levels,
+          "--exit-code", "1", "--exit-on-eol", "1", tag], {cwd: work, capture: true, accept: [1], result: true});
+        const report = JSON.parse(stdout);
+        if (report?.SchemaVersion !== 2 || (report.Results !== undefined && !Array.isArray(report.Results))) {
+          throw new Error("Trivy returned an invalid verification report");
+        }
+        const results = report.Results ?? [];
+        const vulnerabilities = results.flatMap(item => item.Vulnerabilities ?? []);
+        const secrets = results.flatMap(item => item.Secrets ?? []);
+        for (const item of vulnerabilities.slice(0, 100)) {
+          console.error("Container advisory: " + JSON.stringify({id: item.VulnerabilityID, package: item.PkgName}));
+        }
+        if (status !== 0 || vulnerabilities.length || secrets.length) {
+          throw new Error("Container scan failed (" + vulnerabilities.length + " vulnerabilities, " + secrets.length + " secret findings)");
+        }
       } finally {
         await command("docker", ["image", "rm", tag], {cwd: work, timeout: 12_000, accept: [1]});
       }
