@@ -47,7 +47,8 @@ Use public configuration only. GitHub configuration variables and workflow
 inputs can appear in job logs. The platform validates names and values, reserves
 runner and package-manager controls, and passes the selected values to project
 installation, build and test commands. It does not forward the configuration to dependency
-audits, the secret scanner, or Docker build arguments. The PostgreSQL test
+audits, the secret scanner, or Docker build arguments. Run pull requests only on
+isolated GitHub-hosted runners with production credentials kept elsewhere. The PostgreSQL test
 profile uses its own connection strings.
 
 ## Technology support
@@ -55,19 +56,22 @@ profile uses its own connection strings.
 | Stack | Discovery and checks |
 | --- | --- |
 | Node.js / TypeScript | npm, pnpm and Yarn lock files. Supports package workspaces. Uses frozen installs, the native dependency audit, declared lint and build scripts, and Node TAP, Vitest or Jest reports. pnpm and Yarn need a pinned `packageManager` value. |
-| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. Python 3.10 or later. uv project groups must include the test runner. |
-| Java / Kotlin / Fabric | Gradle wrapper validation, locked Gradle dependencies, build and JUnit evidence. Maven uses its checked-in wrapper and Surefire or Failsafe reports. OSV checks JVM dependency manifests. |
+| Python | `uv.lock` or fully pinned requirements. Ruff, Bandit, pip-audit, compile checks and pytest reports. Python 3.10 or later. Locked Python projects must include pytest in their test dependencies. |
+| Java / Kotlin / Fabric | Gradle wrapper validation, locked Gradle dependencies, build and JUnit evidence. Maven uses its checked-in wrapper, audits a resolved reactor dependency inventory, and verifies Surefire or Failsafe reports. Both JVM wrappers require checksum-pinned HTTPS distributions. OSV checks JVM dependency manifests. |
 | Go | Version from `go.mod` or its toolchain line, plus vet, build, native test reports and govulncheck. |
 | Rust | Cargo workspace, checked-in lock file, pinned toolchain, format, clippy and test results. OSV scans the Cargo lock. |
-| Containers | Build the Dockerfile then scan the built image with Trivy. |
+| Containers | Build the Dockerfile then scan the built image for vulnerabilities and credentials with Trivy. |
 | Content | Credential scan when there are no supported project manifests or recognized source code. |
 
-Source files without a recognized project produce a planning error. Specify an
+Source files without a recognized project produce a planning error. A Git submodule
+needs its own CI and an explicit exclusion in the parent repository. Specify an
 appropriate project manifest or an explicit exclusion for auxiliary files. A
 failed, skipped or cancelled required job cannot produce a green Quality Gate.
-Tests must execute. Every discovered Node workspace containing source files
-needs a test script or an explicit per-directory exemption. Exemptions appear
-in the job log.
+Tests must execute. Node workspace packages with source files, including the
+root package, need a test script or an explicit per-directory exemption. An
+independent nested Node workspace needs its own lock file. Exemptions appear in
+the job log. uv workspace members use the root lock file. Rust workspace jobs
+run Clippy and tests across the workspace.
 
 ## Project policy
 
@@ -81,9 +85,9 @@ defaults need changes. See the [example](examples/project-policy.json).
 | `exclude` | Relative subdirectories intentionally left out of project discovery. The secret scan still covers tracked files there. |
 | `severity` | Threshold for npm, pnpm, Yarn and Trivy. OSV, pip-audit and govulncheck use their documented conservative defaults. |
 | `cache` | Enable the exact npm download cache. PRs can restore it; successful default branch pushes write it. |
-| `artifactDays` | Retain JVM build outputs for this many days. |
+| `artifactDays` | Retain available JAR, WAR and EAR outputs for this many days. |
 | `tests` | Repository-wide test settings. `mode: "none"` or a positive `allowSkipped` needs a meaningful `reason`. |
-| `projects` | Per-directory stack, runtime version, test settings, cache or integration profile. |
+| `projects` | Per-directory stack, runtime, test settings, cache, integration profile or `dockerContext`. |
 
 For a Node app that needs PostgreSQL tests, set `integration: "postgres"`.
 The platform starts a disposable PostgreSQL service without production secrets,
